@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 const dir = 'node_modules/@tabler/icons/icons/';
 const names = ['search', 'stack-2', 'current-location', 'route', 'star', 'filled/star', 'dots', 'chevron-left', 'arrows-maximize', 'x',
-  'bus-stop', 'home', 'map-pin', 'history', 'walk', 'bike', 'scooter-electric', 'circle', 'circle-dot', 'arrows-sort', 'barrier-block', 'alert-triangle'];
+  'bus-stop', 'home', 'map-pin', 'history', 'walk', 'bike', 'scooter-electric', 'circle', 'circle-dot', 'arrows-sort', 'barrier-block', 'alert-triangle', 'briefcase', 'share', 'bell', 'calendar-plus', 'pencil'];
 const symbols = names.map((name) => {
   const file = name.includes('/') ? name : `outline/${name}`;
   const svg = readFileSync(`${dir}${file}.svg`, 'utf8').replace(/<!--[\s\S]*?-->/g, '');

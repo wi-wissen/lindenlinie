@@ -57,6 +57,16 @@ small{font-size:13px}
 .clock{display:flex;align-items:center;justify-content:center}
 .clock select{appearance:none;background:none;border:0;height:48px;flex:1;min-width:0;text-align:center;text-align-last:center;font-size:20px;font-weight:700}
 .busy{opacity:.6}
+.pair{display:grid;grid-template-columns:1fr 48px}
+.pair>:last-child{background:none;border:0;border-top:1px solid var(--line)}
+.actions{display:flex;gap:6px;overflow-x:auto;padding:4px 0 10px}
+#body details{margin:0 0 10px 3.2em}
+#body summary{min-height:36px;display:flex;align-items:center;color:var(--accent);cursor:pointer}
+#body summary::before{content:"▸";margin-right:6px}#body [open]>summary::before{content:"▾"}
+#body details p{margin:4px 0;display:flex;justify-content:space-between;gap:8px;font-size:14px}
+#tracking{box-shadow:0 1px 5px #0004;align-items:center}
+#tracking div{flex:1}
+#tracking button{background:none;border:0;min-width:44px;min-height:40px;font-weight:700}
 h2{font-size:14px;color:var(--mute);margin:16px 0 4px}
 a{color:var(--accent)}
 a.btn{display:inline-block;text-decoration:none;margin:4px 4px 4px 0}

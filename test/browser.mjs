@@ -68,8 +68,42 @@ await step('Zeit schnell ändern', async () => {
   if (timeOf(r)) throw new Error('nicht jetzt');
   await page.waitForSelector('#body .busy', { state: 'detached' });
 });
+await step('Früher und Später', async () => {
+  const n = () => page.locator('#body .row', { hasText: 'Fußweg' }).count();
+  const before = await n(); await page.click('text=Später'); await page.waitForFunction((c) => [...document.querySelectorAll('#body .row')].filter((r) => r.textContent.includes('Fußweg')).length > c, before);
+  const mid = await n(); await page.click('text=Früher'); await page.waitForFunction((c) => [...document.querySelectorAll('#body .row')].filter((r) => r.textContent.includes('Fußweg')).length > c, mid);
+  console.log('     Verbindungen:', before, '→', mid, '→', await n(), '| Rad:', await page.locator('text=Mit dem Rad').count());
+});
+await step('Vorgaben', async () => {
+  for (const name of ['Weniger umsteigen', 'Weniger laufen', 'Rollstuhl-Wege']) {
+    const [r] = await Promise.all([page.waitForResponse((x) => x.url().includes('/plan')), page.click(`text=${name}`)]);
+    if (!r.ok()) throw new Error(`${name}: ${r.status()}`);
+    await page.waitForSelector('#body .busy', { state: 'detached' });
+  }
+  await shot('vorgaben');
+  for (const name of ['Weniger umsteigen', 'Weniger laufen', 'Rollstuhl-Wege']) { await page.click(`text=${name}`); await page.waitForSelector('#body .busy', { state: 'detached' }); }
+  await page.waitForSelector('text=Fußweg');
+});
 await step('Verbindung mit Linie auf Karte', async () => {
   await page.locator('#body .row', { hasText: 'Fußweg' }).first().click(); await page.waitForSelector('text=/Stand vor/'); await shot('verbindung');
+});
+await step('Zwischenhalte, Kalender, Erinnerung', async () => {
+  await page.click('#body summary >> nth=0'); await page.waitForTimeout(6000);
+  if (!await page.locator('#body details[open]').count()) throw new Error('klappt von selbst zu');
+  const [d] = await Promise.all([page.waitForEvent('download'), page.click('text=Kalender')]);
+  if (d.suggestedFilename() !== 'verbindung.ics') throw new Error('kein Kalendereintrag');
+  await page.click('text=Erinnern'); await page.waitForSelector('#tracking:not([hidden])'); await shot('unterwegs');
+  await page.click('#tracking button'); await page.waitForSelector('#tracking', { state: 'hidden' });
+});
+await step('Zuhause festlegen', async () => {
+  await page.click('#close'); await page.click('[data-tab=favorites]'); await page.click('text=Adresse festlegen >> nth=0');
+  await page.fill('input[type=search]', 'Connewitzer Kreuz'); await page.locator('#body .row', { hasText: 'Connewitzer' }).first().click();
+  await page.waitForSelector('text=Route nach Connewitzer Kreuz'); await shot('favoriten');
+  await page.click('text=Route nach Connewitzer Kreuz'); await page.waitForSelector('text=Fußweg');
+});
+await step('Punkt auf der Karte', async () => {
+  await page.click('#close'); await page.waitForTimeout(500); await page.mouse.click(120, 420, { button: 'right' });
+  await page.waitForSelector('#title:has-text("Nahe")'); await shot('punkt');
 });
 await step('Verlauf', async () => {
   await page.click('#close'); await page.click('#searchbtn'); await page.waitForSelector('text=Zuletzt gesucht');
@@ -86,10 +120,23 @@ await step('Hell/Dunkel umschalten behält Ebenen', async () => {
 });
 console.log('Hinweis:', await page.locator('#notice').textContent() || '-');
 console.log('Fehler:', errors.length ? [...new Set(errors)].slice(0, 8) : 'keine');
+await step('Langes Drücken auf dem Touchscreen', async () => {
+  const c = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, colorScheme: scheme, serviceWorkers: 'block' });
+  const p = await c.newPage(); await p.goto('http://localhost:8080', { waitUntil: 'networkidle' });
+  const cdp = await c.newCDPSession(p);
+  const touch = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points });
+  await touch('touchStart', [{ x: 200, y: 400 }]); await touch('touchEnd', []); await p.waitForTimeout(900);
+  if (await p.locator('#title').textContent() && (await p.locator('#title').textContent()).includes('Nahe')) throw new Error('kurzer Tipp löst aus');
+  if (await p.locator('#sheet').isVisible()) await p.click('#close');
+  await touch('touchStart', [{ x: 150, y: 420 }]); await p.waitForTimeout(800); await touch('touchEnd', []);
+  await p.waitForSelector('#title:has-text("Nahe")', { timeout: 10000 });
+  await p.waitForTimeout(1500); await p.screenshot({ path: `${out}/${scheme}-touch.png` });
+  if (!await p.locator('text=Route hierhin').isVisible()) throw new Error('Blatt schließt beim Loslassen');
+});
 await step('Start ohne Netz', async () => {
   const c = await browser.newContext(); const p = await c.newPage();
   await p.goto('http://localhost:8080'); await p.evaluate(() => navigator.serviceWorker.ready);
   await c.setOffline(true); await p.goto('http://localhost:8080'); await p.waitForSelector('#tabs button', { timeout: 5000 });
-  await p.click('[data-tab=favorites]'); await p.waitForSelector('text=Noch keine', { timeout: 5000 });
+  await p.click('[data-tab=favorites]'); await p.waitForSelector('text=Noch keine weiteren', { timeout: 5000 });
 });
 await browser.close();

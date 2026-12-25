@@ -2,7 +2,7 @@ import {
   groupStops, toDeparture, feedUrls, stationFeatures, vehicleFeatures,
   decodePolyline, distance, walkMinutes, rankPlaces, remember, applyTrip, brokenTransfer,
   activeRoadworks, nearestFirst, collectAlerts,
-  berlinParts, berlinToMs, stepFive,
+  berlinParts, berlinToMs, stepFive, planAttempts, dueReminders, toIcs,
 } from './lib.js';
 
 const API = 'https://api.transitous.org/api/';
@@ -29,6 +29,8 @@ const routeKey = (r) => [r.from, r.to].map((p) => (p.kind === 'HERE' ? 'HERE' : 
 const isFavoriteRoute = (r) => load('favoriteRoutes').some((f) => routeKey(f) === routeKey(r));
 const toggleFavoriteRoute = (r) => save('favoriteRoutes', isFavoriteRoute(r)
   ? load('favoriteRoutes').filter((f) => routeKey(f) !== routeKey(r)) : [...load('favoriteRoutes'), plainRoute(r)]);
+const loadOne = (key) => { const v = load(key); return Array.isArray(v) ? null : v; };
+const ANCHORS = { home: ['Zuhause', 'home'], work: ['Arbeit', 'briefcase'] };
 const rememberPlace = (p) => save('history', remember(load('history'), p, placeKey));
 
 // ---------- Netz ----------
@@ -307,8 +309,12 @@ function searchView(onPick, title = 'Suche') {
       if (this.results) return this.list.replaceChildren(...(this.results.length ? this.results.map((p) => item(p)) : [el('p', {}, 'Nichts gefunden.')]));
       const past = load('history');
       this.list.replaceChildren(...[
-        title !== 'Suche' && row(icon('current-location'), 'Mein Standort', '', '', async () => {
+        ['Start', 'Ziel'].includes(title) && row(icon('current-location'), 'Mein Standort', '', '', async () => {
           try { onPick({ ...(await locate()), name: 'Mein Standort', kind: 'HERE' }); } catch (e) { report('geo', e.message); }
+        }),
+        ...Object.entries(ANCHORS).map(([key, [label, symbol]]) => {
+          const p = loadOne(key);
+          return ['Start', 'Ziel'].includes(title) && p && row(icon(symbol), label, short(p.name), '', () => onPick(p));
         }),
         past.length > 0 && el('h2', {}, 'Zuletzt gesucht'),
         ...past.map((p) => item(p, 'history')),
@@ -340,6 +346,7 @@ function routeView({ from, to } = {}) {
   const QUICK = [[0, 'Jetzt'], [10, 'in 10 min'], [20, 'in 20 min'], [30, 'in 30 min'], [60, 'in 1 Std']];
   const view = {
     title: 'Route', full: true, from: from ?? { name: 'Mein Standort', kind: 'HERE' }, to,
+    options: loadOne('options') ?? {},
     arriveBy: false, quick: 0, when: null, // when: Zeitpunkt in ms, null bedeutet jetzt
     run: 0,
     get route() { return this.to ? { from: this.from, to: this.to } : null; },
@@ -360,11 +367,18 @@ function routeView({ from, to } = {}) {
       try {
         for (const side of ['from', 'to']) if (this[side].kind === 'HERE') Object.assign(this[side], await locate());
         const at = (p) => p.stopId ?? `${p.lat},${p.lon}`;
-        const q = new URLSearchParams({ fromPlace: at(this.from), toPlace: at(this.to), numItineraries: '4', directModes: 'WALK', maxDirectTime: '7200' });
+        const q = new URLSearchParams({ fromPlace: at(this.from), toPlace: at(this.to), numItineraries: '4', directModes: 'WALK,BIKE', maxDirectTime: '7200' });
         if (this.when) q.set('time', new Date(this.when).toISOString());
         if (this.arriveBy) q.set('arriveBy', 'true');
-        const data = await getJson(`${API}v5/plan?${q}`);
-        if (run !== this.run) return; // inzwischen wurde neu gesucht
+        let data;
+        const attempts = planAttempts(this.options);
+        for (const [i, extra] of attempts.entries()) {
+          this.query = new URLSearchParams([...q, ...Object.entries(extra)]);
+          data = await getJson(`${API}v5/plan?${this.query}`);
+          if (run !== this.run) return; // inzwischen wurde neu gesucht
+          this.relaxed = i > 0 && i === attempts.length - 1;
+          if (data.itineraries.length) break;
+        }
         this.data = data;
         save('routes', remember(load('routes'), plainRoute(this), routeKey, 6));
       } catch (e) {
@@ -374,9 +388,29 @@ function routeView({ from, to } = {}) {
       this.loading = false;
       this.update();
     },
+    /** Weitere Verbindungen vor oder nach den gezeigten. */
+    async more(earlier) {
+      const run = this.run;
+      const q = new URLSearchParams(this.query);
+      q.set('pageCursor', earlier ? this.data.previousPageCursor : this.data.nextPageCursor);
+      q.set('maxItineraries', '5');
+      this.loadingMore = true; this.update();
+      try {
+        const page = await getJson(`${API}v5/plan?${q}`);
+        if (run !== this.run) return;
+        const key = (i) => i.startTime + i.legs.map((l) => l.tripId ?? '').join();
+        const known = new Set(this.data.itineraries.map(key));
+        const fresh = page.itineraries.filter((i) => !known.has(key(i)));
+        this.data.itineraries = earlier ? [...fresh, ...this.data.itineraries] : [...this.data.itineraries, ...fresh];
+        if (earlier) this.data.previousPageCursor = page.previousPageCursor; else this.data.nextPageCursor = page.nextPageCursor;
+      } catch (e) { if (run === this.run) this.error = e.message; }
+      this.loadingMore = false;
+      this.update();
+    },
 
     render() {
       if (!this.results) {
+        this.optionRow = el('div', { className: 'chips' });
         this.places = el('div'); this.quickRow = el('div', { className: 'chips' }); this.modeRow = el('div', { className: 'seg' }); this.results = el('div');
         this.day = el('select', { ariaLabel: 'Tag' });
         // Eigene Auswahl statt <input type=time>: Das zeigt je nach Gerätesprache AM/PM.
@@ -391,7 +425,7 @@ function routeView({ from, to } = {}) {
         if (this.to) setTimeout(() => this.plan());
       }
       this.update();
-      return [this.places, this.modeRow, this.quickRow, this.timeRow, this.results];
+      return [this.places, this.modeRow, this.quickRow, this.timeRow, this.optionRow, this.results];
     },
 
     /** Aktualisiert die Teile einzeln, damit die Zeitauswahl den Fokus behält. */
@@ -430,53 +464,162 @@ function routeView({ from, to } = {}) {
       fill(this.hour, Array.from({ length: 24 }, (_, i) => two(i)), hour);
       fill(this.minute, minutes.includes(minute) ? minutes : [...minutes, minute].sort(), minute);
 
-      const options = [...(this.data?.direct ?? []).map((i) => ({ ...i, walkOnly: true })), ...(this.data?.itineraries ?? [])];
+      const option = (key, text) => {
+        const b = button(text, () => {
+          this.options = { ...this.options, [key]: !this.options[key] };
+          save('options', this.options); this.update(); this.plan();
+        }, this.options[key] ? 'on' : '');
+        b.ariaPressed = String(!!this.options[key]);
+        return b;
+      };
+      this.optionRow.replaceChildren(option('fewer', 'Weniger umsteigen'), option('lessWalk', 'Weniger laufen'), option('wheelchair', 'Rollstuhl-Wege'));
+
+      const today = berlinParts(Date.now()).day;
+      const dayOf = (t) => { const d = berlinParts(Date.parse(t)).day; return d === today ? '' : `${germanDate(d).slice(0, 6)} · `; };
+      const page = (earlier, text) => this.data?.itineraries.length > 0 && (earlier ? this.data.previousPageCursor : this.data.nextPageCursor)
+        && button(this.loadingMore ? 'Lade …' : text, () => { if (!this.loadingMore) this.more(earlier); });
+      const options = [...(this.data?.direct ?? []).map((i) => ({ ...i, only: i.legs.some((l) => l.mode === 'BIKE') ? 'bike' : 'walk' })), ...(this.data?.itineraries ?? [])];
+      const line = (i) => {
+        const rides = i.legs.filter((l) => l.tripId);
+        const walk = i.legs.filter((l) => l.mode === 'WALK').reduce((sum, l) => sum + l.duration, 0);
+        const lead = el('span', {}, ...(i.only ? [icon(i.only)] : rides.map((l) => badge(l.routeShortName ?? l.mode, l.routeColor ?? ''))));
+        return row(lead, `${clock(i.startTime)} – ${clock(i.endTime)}`,
+          i.only ? { walk: 'Zu Fuß', bike: 'Mit dem Rad' }[i.only]
+            : `${dayOf(i.startTime)}${i.transfers === 0 ? 'direkt' : i.transfers === 1 ? '1 Umstieg' : `${i.transfers} Umstiege`} · ${Math.round(walk / 60)} min Fußweg`,
+          `${Math.round(i.duration / 60)} min`, () => open(itineraryView(i, this.to)));
+      };
       this.results.replaceChildren(...[
         this.loading && el('p', { className: 'mute' }, 'Suche Verbindungen …'),
         this.error && el('p', { className: 'late' }, `Route nicht möglich (${this.error}). `, button('Erneut', () => this.plan())),
-        this.data && !options.length && el('p', {}, 'Keine Verbindung gefunden.'),
-        ...options.map((i) => {
-          const rides = i.legs.filter((l) => l.mode !== 'WALK');
-          const walk = i.legs.filter((l) => l.mode === 'WALK').reduce((sum, l) => sum + l.duration, 0);
-          const lead = el('span', {}, ...(i.walkOnly ? [icon('walk')] : rides.map((l) => badge(l.routeShortName ?? l.mode, l.routeColor ?? ''))));
-          return row(lead, `${clock(i.startTime)} – ${clock(i.endTime)}`,
-            i.walkOnly ? 'Zu Fuß' : `${i.transfers === 0 ? 'direkt' : i.transfers === 1 ? '1 Umstieg' : `${i.transfers} Umstiege`} · ${Math.round(walk / 60)} min Fußweg`,
-            `${Math.round(i.duration / 60)} min`, () => open(itineraryView(i)));
-        }),
+        this.data && !this.data.itineraries.length && el('p', {}, 'Keine Verbindung mit Bahn oder Bus gefunden.'),
+        this.data && this.relaxed && el('p', { className: 'mute' }, 'Mit deinen Vorgaben gibt es nichts, deshalb siehst du alle Verbindungen.'),
+        this.data && this.options.wheelchair && el('p', { className: 'mute' }, 'Nur die Fußwege sind für Rollstühle berechnet. Ob Fahrzeug und Haltestelle barrierefrei sind, steht nicht verlässlich in den Daten.'),
+        ...options.filter((i) => i.only && !(this.options.wheelchair && i.only === 'bike')).map((i) => line(i)),
+        page(true, 'Früher'),
+        ...options.filter((i) => !i.only).map((i) => line(i)),
+        page(false, 'Später'),
+      ].filter(Boolean));
+      const recent = [
+        !this.to && el('div', { className: 'chips' }, ...Object.entries(ANCHORS).map(([key, [label, symbol]]) => {
+          const p = loadOne(key);
+          return p && button([icon(symbol), ` ${label}`], () => { this.to = { ...p }; this.plan(); });
+        }).filter(Boolean)),
         !this.data && !this.loading && load('routes').length > 0 && el('h2', {}, 'Letzte Routen'),
         ...(this.data || this.loading ? [] : load('routes').map((r) => row(icon('history'), `${short(r.from.name)} → ${short(r.to.name)}`, '', '', () => {
           this.from = { ...r.from }; this.to = { ...r.to }; this.plan();
         }))),
-      ].filter(Boolean));
+      ];
+      this.results.append(...recent.filter(Boolean));
       this.results.classList.toggle('busy', !!this.loading);
     },
   };
   return view;
 }
 
-function itineraryView(itinerary) {
+function itineraryView(itinerary, target) {
+  const goal = short(target?.name ?? itinerary.legs.at(-1).to.name);
+  const summary = (legs) => {
+    const rides = legs.filter((l) => l.tripId).map((l) => `${l.routeShortName ?? l.mode} ab ${short(l.from.name)} ${clock(l.startTime)}`);
+    return `Ich bin um ${clock(legs.at(-1).endTime)} da: ${goal}.${rides.length ? ` ${rides.join(', ')}.` : ''}`;
+  };
   return {
-    title: `${clock(itinerary.startTime)} – ${clock(itinerary.endTime)}`, every: 30000, legs: itinerary.legs,
-    async fetch() {
-      this.legs = await Promise.all(itinerary.legs.map(async (leg) => leg.tripId
-        ? applyTrip(leg, await getJson(`${API}v1/trip?tripId=${encodeURIComponent(leg.tripId)}`)) : leg));
-    },
+    title: `${clock(itinerary.startTime)} – ${clock(itinerary.endTime)}`, every: 30000, legs: itinerary.legs, unfolded: new Set(),
+    async fetch() { this.legs = await refreshLegs(this.legs); },
     render() {
-      const broken = brokenTransfer(this.legs);
+      const { legs } = this;
+      const broken = brokenTransfer(legs);
+      const place = (n, fallback) => (n === 'START' || n === 'END' ? fallback : short(n));
+      const track = (s) => { const t = s.track ?? s.description?.replace(/^Steig\s*/i, ''); return t ? `Steig ${t}` : ''; };
+      const share = async () => {
+        const text = summary(legs);
+        try {
+          if (navigator.share) await navigator.share({ text });
+          else { await navigator.clipboard.writeText(text); report('share', 'Text kopiert'); setTimeout(() => report('share'), 3000); }
+        } catch (e) { if (e.name !== 'AbortError') report('share', 'Teilen nicht möglich'); }
+      };
+      const calendar = () => {
+        const ics = toIcs({ title: `Losgehen: ${goal}`, description: summary(legs), start: legs[0].startTime, end: legs.at(-1).endTime, uid: `${crypto.randomUUID()}@lindenlinie` });
+        const url = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' }));
+        el('a', { href: url, download: 'verbindung.ics' }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+      };
       return [
-        ...alertBoxes(this.legs), status(this),
+        el('div', { className: 'actions' },
+          button([icon('bell'), tracked?.view === this ? ' Aus' : ' Erinnern'], () => { if (tracked?.view === this) stopTracking(); else startTracking(this, goal); redraw(this); }),
+          button([icon('share'), ' Teilen'], share), button([icon('calendar-plus'), ' Kalender'], calendar)),
+        ...alertBoxes(legs), status(this),
         broken >= 0 && el('p', { className: 'late' }, 'Achtung: Ein Anschluss klappt voraussichtlich nicht. Bitte neu suchen.'),
-        ...this.legs.map((l, i) => {
-          const name = (n) => (n === 'START' ? 'Start' : n === 'END' ? 'Ziel' : n);
-          if (l.mode === 'WALK') return row(icon('walk'), `${Math.round(l.duration / 60)} min zu Fuß`, `nach ${short(name(l.to.name))}`, l.distance ? `${Math.round(l.distance)} m` : '', () => showRoute([l]));
-          return row(badge(l.routeShortName ?? l.mode, l.routeColor ?? ''), `${short(l.from.name)} → ${short(l.to.name)}`,
-            ['ab ', ...times(l.scheduledStartTime, l.startTime, l.realTime), ' · an ', ...times(l.scheduledEndTime, l.endTime, l.realTime),
-              ` · Richtung ${l.headsign}`, l.cancelled ? ' · fällt aus' : ''],
-            '', () => showRoute([l]), l.cancelled || i === broken ? 'late' : '');
+        ...legs.flatMap((l, i) => {
+          if (!l.tripId) {
+            return [row(icon(l.mode === 'BIKE' ? 'bike' : 'walk'), `${Math.round(l.duration / 60)} min ${l.mode === 'BIKE' ? 'mit dem Rad' : 'zu Fuß'}`,
+              `nach ${place(l.to.name, goal)}`, l.distance ? `${Math.round(l.distance)} m` : '', () => showRoute([l]))];
+          }
+          const between = l.intermediateStops ?? [];
+          const fold = el('details', { open: this.unfolded.has(i) },
+            el('summary', {}, between.length === 1 ? '1 Zwischenhalt' : `${between.length} Zwischenhalte`),
+            ...between.map((s) => el('p', {}, el('span', {}, short(s.name)), el('span', {}, clock(s.departure ?? s.arrival)))));
+          fold.ontoggle = () => { if (fold.open) this.unfolded.add(i); else this.unfolded.delete(i); };
+          const join = (...parts) => parts.filter(Boolean).join(' · ');
+          return [row(badge(l.routeShortName ?? l.mode, l.routeColor ?? ''), `Richtung ${l.headsign}`,
+            [el('span', { className: 'stopline' }, 'ab ', ...times(l.scheduledStartTime, l.startTime, l.realTime), ` · ${join(short(l.from.name), track(l.from))}`), el('br'),
+              el('span', { className: 'stopline' }, 'an ', ...times(l.scheduledEndTime, l.endTime, l.realTime), ` · ${join(short(l.to.name), track(l.to))}`),
+              l.cancelled ? el('strong', { className: 'late' }, ' fällt aus') : null].filter(Boolean),
+            '', () => showRoute([l]), l.cancelled || i === broken ? 'late' : ''), between.length > 0 && fold];
         }),
       ];
     },
   };
+}
+const refreshLegs = (legs) => Promise.all(legs.map(async (leg) => (leg.tripId
+  ? applyTrip(leg, await getJson(`${API}v1/trip?tripId=${encodeURIComponent(leg.tripId)}`)) : leg)));
+
+// ---------- Erinnerung, solange die App offen ist ----------
+let tracked = null;
+async function startTracking(view, goal) {
+  stopTracking();
+  tracked = { view, goal, legs: view.legs, sent: new Set(), checked: Date.now() };
+  tracked.timer = setInterval(checkTracking, 10000);
+  checkTracking();
+  try { if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission(); } catch { /* geht auch ohne */ }
+  keepAwake();
+}
+async function keepAwake() {
+  try { if (tracked && !tracked.lock && navigator.wakeLock) {
+    const mine = tracked;
+    mine.lock = await navigator.wakeLock.request('screen');
+    mine.lock.onrelease = () => { mine.lock = null; };
+    if (tracked !== mine) mine.lock.release();
+  } } catch { /* z. B. Energiesparmodus */ }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { keepAwake(); checkTracking(); } });
+function stopTracking() {
+  clearInterval(tracked?.timer);
+  tracked?.lock?.release();
+  tracked = null;
+  $('tracking').hidden = true;
+}
+async function checkTracking() {
+  const mine = tracked;
+  if (!mine) return;
+  if (Date.now() - mine.checked > 45000) {
+    mine.checked = Date.now();
+    try { mine.legs = await refreshLegs(mine.legs); } catch { /* mit den letzten Zeiten weiter */ }
+    if (tracked !== mine) return;
+  }
+  if (Date.now() > Date.parse(mine.legs.at(-1).endTime) + 120000) return stopTracking();
+  for (const r of dueReminders(mine.legs, Date.now())) {
+    if (mine.sent.has(r.key)) continue;
+    mine.sent.add(r.key); mine.last = r;
+    navigator.vibrate?.([300, 150, 300]);
+    if ('Notification' in window && Notification.permission === 'granted') {
+      navigator.serviceWorker?.getRegistration().then((reg) => reg?.showNotification(r.title, { body: short(r.text), icon: 'icon-192.png', tag: r.key }));
+    }
+  }
+  const start = Date.parse(mine.legs[0].startTime);
+  const stop = button('Aus', () => { stopTracking(); redraw(current()); }, '');
+  $('tracking').replaceChildren(icon('bell'), el('div', {}, mine.last ? el('strong', {}, `${mine.last.title}: ${short(mine.last.text)}`)
+    : start > Date.now() ? `Losgehen um ${clock(start)} nach ${mine.goal}. App bitte offen lassen.` : `Unterwegs nach ${mine.goal}, an ${clock(mine.legs.at(-1).endTime)}`), stop);
+  $('tracking').hidden = false;
 }
 
 // ---------- Tabs ----------
@@ -509,13 +652,21 @@ const favoritesView = () => ({
   render() {
     const list = load('favorites');
     const routes = load('favoriteRoutes');
+    const anchors = Object.entries(ANCHORS).map(([key, [label, symbol]]) => {
+      const p = loadOne(key);
+      const choose = () => open(searchView((picked) => { save(key, plainPlace(picked)); history.back(); }, `${label} festlegen`));
+      if (!p) return row(icon(symbol), label, 'Adresse festlegen', '', choose);
+      const edit = button(icon('pencil'), choose, '');
+      edit.ariaLabel = `${label} ändern`;
+      return el('div', { className: 'pair' }, row(icon(symbol), label, `Route nach ${short(p.name)}`, '', () => open(routeView({ to: { ...p } }))), edit);
+    });
     return list.length || routes.length
-      ? [routes.length > 0 && el('h2', {}, 'Routen'),
+      ? [...anchors, routes.length > 0 && el('h2', {}, 'Routen'),
         ...routes.map((r) => row(icon('route'), `${short(r.from.name)} → ${short(r.to.name)}`, 'Verbindungen ab jetzt', '',
           () => open(routeView({ from: { ...r.from }, to: { ...r.to } })))),
         list.length > 0 && el('h2', {}, 'Orte und Haltestellen'),
         ...list.map((p) => row(icon(p.stopId ? 'bus-stop' : 'map-pin'), p.name, p.area ?? '', '', () => pickPlace(p)))]
-      : [el('p', {}, 'Noch keine. Tippe bei einer Haltestelle, einem Ort oder einer Route auf den Stern.')];
+      : [...anchors, el('p', {}, 'Noch keine weiteren. Tippe bei einer Haltestelle, einem Ort oder einer Route auf den Stern.')];
   },
 });
 const moreView = () => ({
@@ -531,6 +682,7 @@ const moreView = () => ({
       el('h2', {}, 'Netzplan'), link(NETWORK_MAP, 'LVB-Liniennetzplan öffnen'),
       el('h2', {}, 'Meine Daten'), el('p', { className: 'mute' }, 'Favoriten und Verlauf bleiben auf diesem Gerät. Suchen und Routen gehen an Transitous.'),
       button('Verlauf löschen', () => { save('history', []); save('routes', []); }),
+      el('p', { className: 'mute' }, 'Tipp: Drücke lange auf die Karte, um eine Route zu einem beliebigen Punkt zu suchen.'),
       el('h2', {}, 'Info'),
       el('p', {}, 'Inoffizieller Prototyp, nicht von LVB, nextbike oder Dott.'),
       el('p', {}, 'Fahrplan und Echtzeit: Transitous. Karte: OpenFreeMap, © OpenMapTiles, Daten von OpenStreetMap.'),
@@ -613,7 +765,7 @@ function applyLayer(box) {
 }
 function showRoute(legs) {
   routeFeatures = (legs ?? []).map((l) => ({
-    type: 'Feature', properties: { walk: l.mode === 'WALK', color: /^[0-9a-f]{6}$/i.test(l.routeColor) ? `#${l.routeColor}` : '#7c3aed' },
+    type: 'Feature', properties: { walk: l.mode === 'WALK', color: /^[0-9a-f]{6}$/i.test(l.routeColor) ? `#${l.routeColor}` : l.mode === 'BIKE' ? '#0d9488' : '#7c3aed' },
     geometry: { type: 'LineString', coordinates: decodePolyline(l.legGeometry.points, l.legGeometry.precision) },
   }));
   map.getSource('route')?.setData(collection(routeFeatures));
@@ -666,6 +818,36 @@ for (const name of [...Object.keys(PROVIDERS), 'roadworks', 'stops']) {
     open(name === 'stops' ? stopView(props) : name === 'roadworks' ? roadworkView(roadworks.items[props.index]) : rentalView(name, props));
   });
 }
+// Langes Drücken (oder Rechtsklick) wählt einen beliebigen Punkt.
+async function pickPoint({ lng: lon, lat }) {
+  const place = { name: 'Punkt auf der Karte', kind: 'POINT', lat, lon };
+  navigator.vibrate?.(30);
+  marker.setLngLat([lon, lat]).addTo(map);
+  focusMap([lon, lat], Math.max(map.getZoom(), 15));
+  const view = placeView(place);
+  open(view);
+  try {
+    const [hit] = await getJson(`${API}v1/reverse-geocode?place=${lat},${lon}&language=de`);
+    if (!hit) return;
+    // Bleibt genau der gewählte Punkt, nur mit lesbarem Namen.
+    place.name = `Nahe ${hit.name}`;
+    view.title = place.name;
+    if (current() === view) { $('title').textContent = view.title; redraw(view); }
+  } catch { /* Name ist nur ein Zusatz */ }
+}
+let press;
+const endPress = () => clearTimeout(press);
+map.on('touchstart', (e) => {
+  endPress();
+  if (e.originalEvent.touches.length === 1) press = setTimeout(() => {
+    // Sonst trifft das Loslassen den Knopf, der gerade unter dem Finger erschienen ist.
+    document.addEventListener('touchend', (up) => up.preventDefault(), { once: true, capture: true, passive: false });
+    pickPoint(e.lngLat);
+  }, 550);
+});
+for (const type of ['touchend', 'touchcancel', 'touchmove', 'movestart']) map.on(type, endPress);
+map.on('contextmenu', (e) => { if (!('ontouchstart' in window)) pickPoint(e.lngLat); });
+
 map.once('load', () => {
   loadStops();
   loadRoadworks();

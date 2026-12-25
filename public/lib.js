@@ -115,7 +115,7 @@ export function applyTrip(leg, trip) {
   if (from < 0 || to < 0) return leg;
   return {
     ...leg, realTime: t.realTime, cancelled: t.cancelled || stops[from].cancelled || stops[to].cancelled,
-    startTime: stops[from].departure, endTime: stops[to].arrival,
+    startTime: stops[from].departure, endTime: stops[to].arrival, intermediateStops: stops.slice(from + 1, to),
   };
 }
 
@@ -180,3 +180,40 @@ export const stepFive = (ms, direction) => {
   const five = 300000;
   return direction > 0 ? (Math.floor(ms / five) + 1) * five : (Math.ceil(ms / five) - 1) * five;
 };
+
+/**
+ * Suchvorgaben der Reihe nach: erst streng, am Ende ohne Vorlieben.
+ * Rollstuhl-Wege sind keine Vorliebe und bleiben immer erhalten.
+ */
+export function planAttempts({ fewer, lessWalk, wheelchair } = {}) {
+  const base = wheelchair ? { pedestrianProfile: 'WHEELCHAIR' } : {};
+  const walk = lessWalk ? { maxPreTransitTime: '300', maxPostTransitTime: '300' } : {};
+  const attempts = (fewer ? ['0', '1'] : [null]).map((n) => ({ ...base, ...walk, ...(n === null ? {} : { maxTransfers: n }) }));
+  return fewer || lessWalk ? [...attempts, base] : attempts;
+}
+
+const isRide = (leg) => leg.mode !== 'WALK' && leg.mode !== 'BIKE';
+
+/** Fällige Hinweise: 3 Minuten vor dem Losgehen, 2 Minuten vor jedem Ausstieg. */
+export function dueReminders(legs, now) {
+  const due = [];
+  const start = Date.parse(legs[0].startTime);
+  const first = legs.find(isRide);
+  if (now >= start - 180000 && now < start + 60000) {
+    due.push({ key: 'start', title: 'Gleich losgehen', text: first ? `${first.routeShortName ?? first.mode} ab ${first.from.name.replace(/^Leipzig, /, '')}` : 'Dein Weg beginnt' });
+  }
+  legs.forEach((leg, i) => {
+    const end = Date.parse(leg.endTime);
+    if (isRide(leg) && now >= end - 120000 && now < end + 30000) due.push({ key: `out${i}`, title: 'Gleich aussteigen', text: leg.to.name });
+  });
+  return due;
+}
+
+/** Kalendereintrag mit Alarm. Er funktioniert auch, wenn die App geschlossen ist. */
+export function toIcs({ title, description, start, end, uid }) {
+  const stamp = (t) => new Date(t).toISOString().replace(/[-:]|\.\d+/g, '');
+  const text = (s) => s.replace(/([\\;,])/g, '\\$1').replace(/\n/g, '\\n');
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Lindenlinie//DE', 'BEGIN:VEVENT', `UID:${uid}`, `DTSTAMP:${stamp(Date.now())}`,
+    `DTSTART:${stamp(start)}`, `DTEND:${stamp(end)}`, `SUMMARY:${text(title)}`, `DESCRIPTION:${text(description)}`,
+    'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT5M', `DESCRIPTION:${text(title)}`, 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+}

@@ -4,7 +4,7 @@ import {
   groupStops, toDeparture, feedUrls, stationFeatures, vehicleFeatures,
   decodePolyline, distance, walkMinutes, rankPlaces, remember, applyTrip, brokenTransfer,
   slimRoadworks, activeRoadworks, nearestFirst, collectAlerts,
-  berlinParts, berlinToMs, stepFive,
+  berlinParts, berlinToMs, stepFive, planAttempts, dueReminders, toIcs,
 } from '../public/lib.js';
 
 test('Steige werden je Haltestelle zusammengefasst', () => {
@@ -103,4 +103,28 @@ test('Leipziger Zeit im Winter, Sommer und in 5-Minuten-Schritten', () => {
   assert.deepEqual(berlinParts(Date.parse('2026-12-31T23:10:00Z')), { day: '2027-01-01', time: '00:10' });
   const at = (m) => Date.parse(`2026-01-01T10:${m}:00Z`);
   assert.deepEqual([stepFive(at('03'), 1), stepFive(at('03'), -1), stepFive(at('05'), 1)], [at('05'), at('00'), at('10')]);
+});
+
+test('Vorlieben werden gelockert, Rollstuhl-Wege nie', () => {
+  assert.deepEqual(planAttempts(), [{}]);
+  assert.deepEqual(planAttempts({ wheelchair: true }), [{ pedestrianProfile: 'WHEELCHAIR' }]);
+  const all = planAttempts({ fewer: true, lessWalk: true, wheelchair: true });
+  assert.deepEqual(all.map((a) => a.maxTransfers), ['0', '1', undefined]);
+  assert.ok(all.every((a) => a.pedestrianProfile === 'WHEELCHAIR'));
+  assert.deepEqual(all.at(-1), { pedestrianProfile: 'WHEELCHAIR' });
+});
+
+test('Erinnerung zum Losgehen und Aussteigen', () => {
+  const t = (m) => `2026-01-01T10:${m}:00Z`;
+  const legs = [{ mode: 'WALK', startTime: t('10'), endTime: t('12') },
+    { mode: 'TRAM', routeShortName: '7', startTime: t('12'), endTime: t('20'), from: { name: 'A' }, to: { name: 'B' } }];
+  const keys = (m) => dueReminders(legs, Date.parse(t(m))).map((r) => r.key);
+  assert.deepEqual([keys('06'), keys('07'), keys('15'), keys('18'), keys('21')], [[], ['start'], [], ['out1'], []]);
+});
+
+test('Kalendereintrag mit Alarm und maskierten Zeichen', () => {
+  const ics = toIcs({ title: 'Los: A, B', description: 'x', start: '2026-01-01T10:00:00Z', end: '2026-01-01T10:20:00Z', uid: 'u' });
+  assert.match(ics, /DTSTART:20260101T100000Z\r\n/);
+  assert.match(ics, /SUMMARY:Los: A\\, B/);
+  assert.match(ics, /TRIGGER:-PT5M/);
 });
