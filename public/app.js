@@ -6,7 +6,7 @@ import {
 const API = 'https://api.transitous.org/api/';
 const NETWORK_MAP = 'https://www.l.de/digitaler-liniennetzplan';
 const PROVIDERS = {
-  nextbike: { url: 'https://gbfs.nextbike.net/maps/gbfs/v2/nextbike_le/gbfs.json', color: '#2563eb', label: 'nextbike', what: 'Leihrad' },
+  nextbike: { url: 'https://gbfs.nextbike.net/maps/gbfs/v2/nextbike_le/gbfs.json', color: '#0d9488', label: 'nextbike', what: 'Leihrad' },
   dott: { url: 'https://gbfs.api.ridedott.com/public/v2/leipzig/gbfs.json', color: '#ea580c', label: 'Dott', what: 'E-Scooter' },
 };
 const CENTER = { lat: 51.3397, lon: 12.3805 };
@@ -43,9 +43,14 @@ function el(tag, props = {}, ...children) {
   node.append(...children.filter((c) => c !== null && c !== undefined && c !== false));
   return node;
 }
-const button = (text, onclick, className = 'btn') => el('button', { type: 'button', className, onclick }, text);
+const icon = (name) => {
+  const span = el('span', { className: 'ico' });
+  span.innerHTML = `<svg class="i" aria-hidden="true"><use href="icons.svg#${name}"/></svg>`; // nur feste Namen aus dem Code
+  return span;
+};
+const button = (text, onclick, className = 'btn') => el('button', { type: 'button', className, onclick }, ...[text].flat());
 const row = (lead, main, sub, trail, onclick, className = '') => el('button', { type: 'button', className: `row ${className}`, onclick },
-  el('span', {}, lead), el('span', { className: 'main' }, main, el('small', {}, ...[sub].flat())), el('span', { className: 'big' }, trail));
+  el('span', {}, lead), el('span', { className: 'main' }, main, el('small', {}, ...[sub].flat())), el('span', { className: 'big' }, ...[trail].flat()));
 const badge = (text, color) => {
   const b = el('span', { className: 'badge' }, text);
   if (/^[0-9a-f]{6}$/i.test(color)) {
@@ -57,7 +62,7 @@ const badge = (text, color) => {
 };
 /** Ortsnamen ohne das in Leipzig überflüssige Präfix. */
 const short = (name) => name.replace(/^Leipzig, /, '');
-const walkText = (meters) => (meters > 5000 ? `${Math.round(meters / 1000)} km` : `${walkMinutes(meters)} min 🚶`);
+const walkText = (meters) => (meters > 5000 ? `${Math.round(meters / 1000)} km` : [`${walkMinutes(meters)} min `, icon('walk')]);
 const clock = (t) => new Date(t).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
 /** Geplante Zeit, bei Abweichung durchgestrichen neben der aktuellen. */
 function times(planned, actual, realTime) {
@@ -93,7 +98,7 @@ function paintStar() {
   const place = current()?.place;
   $('fav').hidden = !place;
   if (!place) return;
-  $('fav').textContent = isFavorite(place) ? '★' : '☆';
+  $('fav').replaceChildren(icon(isFavorite(place) ? 'filled-star' : 'star'));
   $('fav').ariaLabel = isFavorite(place) ? 'Favorit entfernen' : 'Als Favorit speichern';
   $('fav').onclick = () => { toggleFavorite(place); paintStar(); };
 }
@@ -158,7 +163,7 @@ function stopView(stop) {
         return row(badge(d.line, d.color), d.headsign,
           [...(d.cancelled ? ['fällt aus'] : times(d.planned, d.actual, d.realTime)), d.platform ? ` · Steig ${d.platform}` : ''],
           el('span', { className: d.cancelled || d.delayMin > 1 ? 'late' : d.realTime ? 'live' : 'mute' },
-            d.cancelled ? '✕' : min < 1 ? 'jetzt' : `${min} min`),
+            d.cancelled ? '–' : min < 1 ? 'jetzt' : `${min} min`),
           () => open(tripView(d)), d.cancelled ? 'cancelled' : '');
       });
       return [chips, status(this), ...rows, this.data && !rows.length && el('p', {}, 'Keine Abfahrten gefunden.')];
@@ -188,7 +193,7 @@ function tripView(departure) {
         const actual = s.departure ?? s.arrival;
         const gone = Date.parse(actual) < Date.now() - 30000;
         const stop = { name: s.name, stopId: s.stopId, lat: s.lat, lon: s.lon };
-        const r = row(gone ? '·' : '○', short(s.name), times(planned, actual, this.leg.realTime), '', () => open(stopView(stop)));
+        const r = row(icon(gone ? 'circle-dot' : 'circle'), short(s.name), times(planned, actual, this.leg.realTime), '', () => open(stopView(stop)));
         if (gone) r.style.opacity = 0.5;
         else if (!marked) { marked = true; r.classList.add('next'); }
         return r;
@@ -229,17 +234,17 @@ function searchView(onPick, title = 'Suche') {
       }
     },
     fill() {
-      const item = (p, icon) => row(icon ?? (p.kind === 'STOP' ? '🚏' : p.kind === 'ADDRESS' ? '🏠' : '📌'), p.name,
+      const item = (p, lead) => row(icon(lead ?? (p.kind === 'STOP' ? 'bus-stop' : p.kind === 'ADDRESS' ? 'home' : 'map-pin')), p.name,
         [p.kind === 'STOP' ? 'Haltestelle' : p.kind === 'ADDRESS' ? 'Adresse' : p.kind === 'HERE' ? '' : 'Ort', p.area ? ` · ${p.area}` : ''],
         position ? walkText(distance(position, p)) : '', () => { if (p.kind !== 'HERE') rememberPlace(p); onPick(p); });
       if (this.results) return this.list.replaceChildren(...(this.results.length ? this.results.map((p) => item(p)) : [el('p', {}, 'Nichts gefunden.')]));
       const past = load('history');
       this.list.replaceChildren(...[
-        title !== 'Suche' && row('📍', 'Mein Standort', '', '', async () => {
+        title !== 'Suche' && row(icon('current-location'), 'Mein Standort', '', '', async () => {
           try { onPick({ ...(await locate()), name: 'Mein Standort', kind: 'HERE' }); } catch (e) { report('geo', e.message); }
         }),
         past.length > 0 && el('h2', {}, 'Zuletzt gesucht'),
-        ...past.map((p) => item(p, '🕘')),
+        ...past.map((p) => item(p, 'history')),
         past.length > 0 && button('Verlauf löschen', () => { save('history', []); this.fill(); }),
       ].filter(Boolean));
     },
@@ -297,7 +302,7 @@ function routeView({ from, to } = {}) {
       return [
         field('from', 'Von'), field('to', 'Nach'),
         el('div', { className: 'chips' }, mode(false, 'Abfahrt'), mode(true, 'Ankunft'),
-          button('⇅ Tauschen', () => { [this.from, this.to] = [this.to ?? this.from, this.to ? this.from : undefined]; this.data = undefined; redraw(this); })),
+          button([icon('arrows-sort'), ' Tauschen'], () => { [this.from, this.to] = [this.to ?? this.from, this.to ? this.from : undefined]; this.data = undefined; redraw(this); })),
         when,
         button(this.loading ? 'Suche …' : 'Verbindungen suchen', () => this.plan(), 'btn primary'),
         this.error && el('p', { className: 'late' }, `Route nicht möglich (${this.error}).`),
@@ -305,13 +310,13 @@ function routeView({ from, to } = {}) {
         ...options.map((i) => {
           const rides = i.legs.filter((l) => l.mode !== 'WALK');
           const walk = i.legs.filter((l) => l.mode === 'WALK').reduce((sum, l) => sum + l.duration, 0);
-          const lead = el('span', {}, ...(i.walkOnly ? ['🚶'] : rides.map((l) => badge(l.routeShortName ?? l.mode, l.routeColor ?? ''))));
+          const lead = el('span', {}, ...(i.walkOnly ? [icon('walk')] : rides.map((l) => badge(l.routeShortName ?? l.mode, l.routeColor ?? ''))));
           return row(lead, `${clock(i.startTime)} – ${clock(i.endTime)}`,
             i.walkOnly ? 'Zu Fuß' : `${i.transfers === 0 ? 'direkt' : i.transfers === 1 ? '1 Umstieg' : `${i.transfers} Umstiege`} · ${Math.round(walk / 60)} min Fußweg`,
             `${Math.round(i.duration / 60)} min`, () => open(itineraryView(i)));
         }),
         !this.data && load('routes').length > 0 && el('h2', {}, 'Letzte Routen'),
-        ...(this.data ? [] : load('routes').map((r) => row('🕘', `${r.from.name} → ${r.to.name}`, '', '', () => {
+        ...(this.data ? [] : load('routes').map((r) => row(icon('history'), `${r.from.name} → ${r.to.name}`, '', '', () => {
           this.from = { ...r.from }; this.to = { ...r.to }; this.plan();
         }))),
       ];
@@ -334,7 +339,7 @@ function itineraryView(itinerary) {
         broken >= 0 && el('p', { className: 'late' }, 'Achtung: Ein Anschluss klappt voraussichtlich nicht. Bitte neu suchen.'),
         ...this.legs.map((l, i) => {
           const name = (n) => (n === 'START' ? 'Start' : n === 'END' ? 'Ziel' : n);
-          if (l.mode === 'WALK') return row('🚶', `${Math.round(l.duration / 60)} min zu Fuß`, `nach ${short(name(l.to.name))}`, l.distance ? `${Math.round(l.distance)} m` : '', () => showRoute([l]));
+          if (l.mode === 'WALK') return row(icon('walk'), `${Math.round(l.duration / 60)} min zu Fuß`, `nach ${short(name(l.to.name))}`, l.distance ? `${Math.round(l.distance)} m` : '', () => showRoute([l]));
           return row(badge(l.routeShortName ?? l.mode, l.routeColor ?? ''), `${short(l.from.name)} → ${short(l.to.name)}`,
             ['ab ', ...times(l.scheduledStartTime, l.startTime, l.realTime), ' · an ', ...times(l.scheduledEndTime, l.endTime, l.realTime),
               ` · Richtung ${l.headsign}`, l.cancelled ? ' · fällt aus' : ''],
@@ -361,11 +366,11 @@ function nearbyView() {
         const near = (features[key] ?? []).filter((f) => f.properties.count !== 0)
           .map((f) => ({ f, meters: distance(position, { lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1] }) }))
           .sort((a, b) => a.meters - b.meters)[0];
-        return near && row(key === 'dott' ? '🛴' : '🚲', `${p.what} (${p.label})`, near.f.properties.name ?? 'frei stehend',
+        return near && row(icon(key === 'dott' ? 'scooter-electric' : 'bike'), `${p.what} (${p.label})`, near.f.properties.name ?? 'frei stehend',
           `${walkMinutes(near.meters)} min`, () => { map.easeTo({ center: near.f.geometry.coordinates, zoom: 18 }); open(rentalView(key, near.f.properties)); });
       });
       return [status(this),
-        ...(this.stops ?? []).map(({ meters, ...s }) => row('🚏', short(s.name), `${Math.round(meters)} m Luftlinie`, `${walkMinutes(meters)} min`, () => pickPlace({ ...s, kind: 'STOP' }))),
+        ...(this.stops ?? []).map(({ meters, ...s }) => row(icon('bus-stop'), short(s.name), `${Math.round(meters)} m Luftlinie`, `${walkMinutes(meters)} min`, () => pickPlace({ ...s, kind: 'STOP' }))),
         ...rentals];
     },
   };
@@ -375,8 +380,8 @@ const favoritesView = () => ({
   render() {
     const list = load('favorites');
     return list.length
-      ? list.map((p) => row(p.stopId ? '🚏' : '📌', p.name, p.area ?? '', '', () => pickPlace(p)))
-      : [el('p', {}, 'Noch keine. Tippe bei einer Haltestelle oder einem Ort auf ☆.')];
+      ? list.map((p) => row(icon(p.stopId ? 'bus-stop' : 'map-pin'), p.name, p.area ?? '', '', () => pickPlace(p)))
+      : [el('p', {}, 'Noch keine. Tippe bei einer Haltestelle oder einem Ort auf den Stern.')];
   },
 });
 const moreView = () => ({
@@ -451,7 +456,7 @@ function addLayers() {
   }
   source('stops', stopFeatures);
   map.addLayer({ id: 'stops', type: 'circle', source: 'stops', paint: {
-    'circle-color': '#14532d', 'circle-radius': 9, 'circle-stroke-color': '#fde047', 'circle-stroke-width': 3,
+    'circle-color': '#0b3b8c', 'circle-radius': 9, 'circle-stroke-color': '#ffd21f', 'circle-stroke-width': 3,
   } });
   document.querySelectorAll('#layers input').forEach(applyLayer);
 }
@@ -522,7 +527,17 @@ map.once('load', () => {
 });
 
 // ---------- Bedienung ----------
-document.querySelectorAll('#layers input').forEach((box) => { box.onchange = () => applyLayer(box); });
+const boxes = [...document.querySelectorAll('#layers input')];
+const markLayers = () => $('layerbtn').classList.toggle('some', boxes.some((b) => !b.checked));
+const hidden = load('hiddenLayers');
+boxes.forEach((box) => {
+  box.checked = !hidden.includes(box.value);
+  box.onchange = () => { applyLayer(box); markLayers(); save('hiddenLayers', boxes.filter((b) => !b.checked).map((b) => b.value)); };
+});
+markLayers();
+const showLayers = (on) => { $('layers').hidden = !on; $('layerbtn').ariaExpanded = String(on); };
+$('layerbtn').onclick = () => showLayers($('layers').hidden);
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#layers, #layerbtn')) showLayers(false); });
 $('searchbtn').onclick = () => open(searchView(pickPlace));
 $('back').onclick = () => history.back();
 $('close').onclick = () => { marker.remove(); closeAll(); };

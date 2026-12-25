@@ -1,5 +1,5 @@
 {
-  "name": "leipzig-pwa",
+  "name": "lindenlinie",
   "version": "1.0.0",
   "description": "",
   "main": "index.js",
@@ -8,7 +8,8 @@
   },
   "scripts": {
     "test": "node --test test/*.test.js",
-    "start": "python3 -m http.server 8080 -d public"
+    "start": "python3 -m http.server 8080 -d public",
+    "icons": "node scripts/icons.mjs"
   },
   "keywords": [],
   "author": "",
@@ -16,5 +17,8 @@
   "dependencies": {
     "maplibre-gl": "^4.7.1"
   },
-  "type": "module"
+  "type": "module",
+  "devDependencies": {
+    "@tabler/icons": "^3.62.0"
+  }
 }

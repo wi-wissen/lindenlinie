@@ -1,3 +1,3 @@
-{"name":"Leipzig unterwegs","short_name":"Unterwegs","start_url":"./","display":"standalone","lang":"de",
-"background_color":"#ffffff","theme_color":"#14532d",
-"icons":[{"src":"icon-192.png","sizes":"192x192","type":"image/png"},{"src":"icon-512.png","sizes":"512x512","type":"image/png"}]}
+{"name":"Lindenlinie","short_name":"Lindenlinie","start_url":"./","display":"standalone","lang":"de",
+"background_color":"#ffffff","theme_color":"#0b3b8c",
+"icons":[{"src":"icon-192.png","sizes":"192x192","type":"image/png"},{"src":"icon-512.png","sizes":"512x512","type":"image/png"},{"src":"icon-512.png","sizes":"512x512","type":"image/png","purpose":"maskable"}]}

@@ -20,9 +20,14 @@ const step = async (name, fn) => {
 await page.goto('http://localhost:8080', { waitUntil: 'networkidle', timeout: 45000 });
 
 await step('Karte', () => shot('karte'));
+await step('Ebenen ausblenden', async () => {
+  await page.click('#layerbtn'); await shot('ebenen'); await page.click('#layers input[value=dott]');
+  await page.waitForSelector('#layerbtn.some'); await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('#layerbtn.some'); await page.click('#layerbtn'); await page.click('#layers input[value=dott]'); await page.click('#layerbtn');
+});
 await step('In der Nähe', async () => { await page.click('[data-tab=nearby]'); await page.waitForSelector('#body .row'); await shot('naehe'); });
 await step('Abfahrten', async () => { await page.click('#body .row >> nth=0'); await page.waitForSelector('#body .badge'); await shot('tafel'); });
-await step('Linienverlauf', async () => { await page.click('#body .row >> nth=0'); await page.waitForSelector('text=○'); await shot('linie'); });
+await step('Linienverlauf', async () => { await page.click('#body .row >> nth=0'); await page.waitForSelector('.next'); await shot('linie'); });
 await step('Zurück-Taste', async () => { await page.goBack(); await page.waitForSelector('#body .chips'); });
 await step('Favorit', async () => {
   await page.click('#fav'); await page.click('#close'); await page.click('[data-tab=favorites]'); await page.waitForSelector('#body .row');
