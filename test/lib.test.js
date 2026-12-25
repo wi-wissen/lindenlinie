@@ -69,3 +69,7 @@ test('Live-Zeiten übernehmen und geplatzten Anschluss erkennen', () => {
   assert.equal(brokenTransfer([leg, walk, next]), -1);
   assert.equal(brokenTransfer([late, walk, next]), 2);
 });
+
+test('Linie ohne Namen zeigt das Verkehrsmittel', () => {
+  assert.equal(toDeparture({ routeShortName: '?', displayName: '?', mode: 'BUS', place: {} }).line, 'Bus');
+});

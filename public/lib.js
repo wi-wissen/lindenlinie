@@ -20,7 +20,7 @@ export function toDeparture(entry, now = Date.now()) {
     tripId: entry.tripId,
     platform: (p.description ?? '').replace(/^Steig\s*/i, ''),
     color: entry.routeColor || '',
-    line: entry.routeShortName || entry.displayName || { TRAM: 'Tram', BUS: 'Bus' }[entry.mode] || 'Zug',
+    line: [entry.routeShortName, entry.displayName].find((n) => n && n !== '?') || { TRAM: 'Tram', BUS: 'Bus' }[entry.mode] || 'Zug',
     headsign: entry.headsign || '',
     planned,
     actual,
