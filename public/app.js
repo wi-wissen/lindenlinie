@@ -22,6 +22,13 @@ const save = (key, value) => localStorage.setItem(key, JSON.stringify(value));
 const placeKey = (p) => p.stopId ?? `${p.name}|${p.lat.toFixed(4)}`;
 const isFavorite = (p) => load('favorites').some((f) => f.name === p.name);
 const toggleFavorite = (p) => save('favorites', isFavorite(p) ? load('favorites').filter((f) => f.name !== p.name) : [...load('favorites'), p]);
+// "Mein Standort" wird ohne Koordinaten gespeichert und beim Öffnen neu bestimmt.
+const plainPlace = (p) => (p.kind === 'HERE' ? { name: p.name, kind: 'HERE' } : p);
+const plainRoute = ({ from, to }) => ({ from: plainPlace(from), to: plainPlace(to) });
+const routeKey = (r) => [r.from, r.to].map((p) => (p.kind === 'HERE' ? 'HERE' : placeKey(p))).join('>');
+const isFavoriteRoute = (r) => load('favoriteRoutes').some((f) => routeKey(f) === routeKey(r));
+const toggleFavoriteRoute = (r) => save('favoriteRoutes', isFavoriteRoute(r)
+  ? load('favoriteRoutes').filter((f) => routeKey(f) !== routeKey(r)) : [...load('favoriteRoutes'), plainRoute(r)]);
 const rememberPlace = (p) => save('history', remember(load('history'), p, placeKey));
 
 // ---------- Netz ----------
@@ -98,12 +105,13 @@ function draw() {
   }
 }
 function paintStar() {
-  const place = current()?.place;
-  $('fav').hidden = !place;
-  if (!place) return;
-  $('fav').replaceChildren(icon(isFavorite(place) ? 'filled-star' : 'star'));
-  $('fav').ariaLabel = isFavorite(place) ? 'Favorit entfernen' : 'Als Favorit speichern';
-  $('fav').onclick = () => { toggleFavorite(place); paintStar(); };
+  const { place, route } = current() ?? {};
+  $('fav').hidden = !place && !route;
+  if (!place && !route) return;
+  const saved = place ? isFavorite(place) : isFavoriteRoute(route);
+  $('fav').replaceChildren(icon(saved ? 'filled-star' : 'star'));
+  $('fav').ariaLabel = saved ? 'Favorit entfernen' : 'Als Favorit speichern';
+  $('fav').onclick = () => { if (place) toggleFavorite(place); else toggleFavoriteRoute(route); paintStar(); };
 }
 function redraw(view) {
   if (!view || current() !== view) return;
@@ -334,6 +342,7 @@ function routeView({ from, to } = {}) {
     title: 'Route', full: true, from: from ?? { name: 'Mein Standort', kind: 'HERE' }, to,
     arriveBy: false, quick: 0, when: null, // when: Zeitpunkt in ms, null bedeutet jetzt
     run: 0,
+    get route() { return this.to ? { from: this.from, to: this.to } : null; },
 
     pick(side) {
       open(searchView((p) => { this[side] = p; this.data = undefined; history.back(); this.plan(); }, side === 'from' ? 'Start' : 'Ziel'));
@@ -357,7 +366,7 @@ function routeView({ from, to } = {}) {
         const data = await getJson(`${API}v5/plan?${q}`);
         if (run !== this.run) return; // inzwischen wurde neu gesucht
         this.data = data;
-        save('routes', remember(load('routes'), { from: this.from, to: this.to }, (r) => `${r.from.name}>${r.to.name}`, 6));
+        save('routes', remember(load('routes'), plainRoute(this), routeKey, 6));
       } catch (e) {
         if (run !== this.run) return;
         this.error = e.message; this.data = undefined;
@@ -387,6 +396,7 @@ function routeView({ from, to } = {}) {
 
     /** Aktualisiert die Teile einzeln, damit die Zeitauswahl den Fokus behält. */
     update() {
+      if (current() === this) paintStar();
       const field = (side, label) => button([el('small', {}, label), this[side] ? short(this[side].name) : 'Ziel wählen …'], () => this.pick(side), `field${this[side] ? '' : ' empty'}`);
       const swap = button(icon('arrows-sort'), () => {
         if (!this.to) return;
@@ -498,9 +508,14 @@ const favoritesView = () => ({
   title: 'Favoriten',
   render() {
     const list = load('favorites');
-    return list.length
-      ? list.map((p) => row(icon(p.stopId ? 'bus-stop' : 'map-pin'), p.name, p.area ?? '', '', () => pickPlace(p)))
-      : [el('p', {}, 'Noch keine. Tippe bei einer Haltestelle oder einem Ort auf den Stern.')];
+    const routes = load('favoriteRoutes');
+    return list.length || routes.length
+      ? [routes.length > 0 && el('h2', {}, 'Routen'),
+        ...routes.map((r) => row(icon('route'), `${short(r.from.name)} → ${short(r.to.name)}`, 'Verbindungen ab jetzt', '',
+          () => open(routeView({ from: { ...r.from }, to: { ...r.to } })))),
+        list.length > 0 && el('h2', {}, 'Orte und Haltestellen'),
+        ...list.map((p) => row(icon(p.stopId ? 'bus-stop' : 'map-pin'), p.name, p.area ?? '', '', () => pickPlace(p)))]
+      : [el('p', {}, 'Noch keine. Tippe bei einer Haltestelle, einem Ort oder einer Route auf den Stern.')];
   },
 });
 const moreView = () => ({

@@ -42,6 +42,13 @@ await step('Route', async () => {
   await page.waitForSelector('text=Fußweg'); await shot('route');
   console.log('     zu Fuß angeboten:', await page.locator('text=Zu Fuß').count() > 0);
 });
+await step('Ort und Route als Favorit', async () => {
+  await page.click('#fav'); await page.goBack(); await page.goBack().catch(() => {}); await page.waitForTimeout(300);
+  if (await page.locator('#close').isVisible()) await page.click('#close');
+  await page.click('[data-tab=favorites]'); await page.waitForSelector('text=Orte und Haltestellen'); await shot('favoriten');
+  await page.locator('#body .row', { hasText: '→' }).click(); await page.waitForSelector('text=Fußweg');
+  if (await page.getAttribute('#fav', 'aria-label') !== 'Favorit entfernen') throw new Error('Stern nicht gesetzt');
+});
 await step('Zeit schnell ändern', async () => {
   const planned = () => page.waitForResponse((r) => r.url().includes('/plan') && r.ok());
   const timeOf = (r) => new URL(r.url()).searchParams.get('time');
