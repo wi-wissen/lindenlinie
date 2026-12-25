@@ -10,21 +10,35 @@
 <link rel="icon" href="icon.svg">
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
 <link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
 </head>
 <body>
 <div id="map"></div>
-<nav id="layers">
-  <label><input type="checkbox" value="stops" checked> Haltestellen</label>
-  <label><input type="checkbox" value="nextbike" checked> nextbike</label>
-  <label><input type="checkbox" value="dott" checked> Dott</label>
-  <button id="favbtn" type="button">★ Favoriten</button>
-  <button id="about" type="button">Info</button>
-</nav>
-<p id="notice" role="status" hidden></p>
-<section id="sheet" hidden aria-live="polite">
-  <header><h1 id="title"></h1><button id="fav" type="button" hidden></button><button id="close" type="button" aria-label="Schließen">✕</button></header>
-  <div id="body"></div>
+<div id="top">
+  <button id="searchbtn" type="button">🔍 Haltestelle, Adresse, Ort …</button>
+  <div id="layers">
+    <label><input type="checkbox" value="stops" checked> Haltestellen</label>
+    <label><input type="checkbox" value="nextbike" checked> <i style="background:#2563eb"></i>Leihräder</label>
+    <label><input type="checkbox" value="dott" checked> <i style="background:#ea580c"></i>E-Scooter</label>
+  </div>
+  <p id="notice" role="status" hidden></p>
+</div>
+<section id="sheet" hidden>
+  <header>
+    <button id="back" type="button" aria-label="Zurück">‹</button>
+    <h1 id="title"></h1>
+    <button id="fav" type="button" hidden></button>
+    <button id="grow" type="button" aria-label="Größer oder kleiner">⤢</button>
+    <button id="close" type="button" aria-label="Schließen">✕</button>
+  </header>
+  <div id="body" aria-live="polite"></div>
 </section>
+<nav id="tabs">
+  <button type="button" data-tab="nearby"><b>📍</b>In der Nähe</button>
+  <button type="button" data-tab="route"><b>🧭</b>Route</button>
+  <button type="button" data-tab="favorites"><b>★</b>Favoriten</button>
+  <button type="button" data-tab="more"><b>☰</b>Mehr</button>
+</nav>
 <script src="vendor/maplibre-gl.js"></script>
 <script type="module" src="app.js"></script>
 </body>

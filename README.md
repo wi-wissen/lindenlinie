@@ -1,6 +1,6 @@
 # Leipzig unterwegs
 
-Inoffizielle PWA: Haltestellen mit Echtzeit-Abfahrten, nextbike und Dott auf einer Karte.
+Inoffizielle PWA: Live-Abfahrten, Routen (auch zu Fuß), Suche, Favoriten, Leihräder und E-Scooter auf einer Karte.
 Nicht kommerziell. Kein Angebot von LVB, nextbike oder Dott.
 
 ## Daten
