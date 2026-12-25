@@ -1,0 +1,12 @@
+// Nur die App-Hülle wird gespeichert. Echtzeitdaten kommen immer aus dem Netz.
+const CACHE = 'shell-v1';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'lib.js', 'icon.svg', 'icon-192.png', 'icon-512.png',
+  'manifest.webmanifest', 'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css'];
+self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))));
+self.addEventListener('activate', (e) => e.waitUntil(
+  caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))));
+self.addEventListener('fetch', (e) => {
+  if (new URL(e.request.url).origin !== location.origin) return;
+  // Erst Netz, damit Updates ankommen; offline aus dem Speicher.
+  e.respondWith(fetch(e.request).catch(() => caches.match(e.request, { ignoreSearch: true })));
+});
