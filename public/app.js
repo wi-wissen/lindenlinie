@@ -370,21 +370,22 @@ function routeView({ from, to } = {}) {
       if (!this.results) {
         this.places = el('div'); this.quickRow = el('div', { className: 'chips' }); this.modeRow = el('div', { className: 'seg' }); this.results = el('div');
         this.day = el('select', { ariaLabel: 'Tag' });
-        this.time = el('input', { type: 'time', ariaLabel: 'Uhrzeit', required: true });
-        const fromFields = () => { if (this.day.value && this.time.value) this.setTime(berlinToMs(this.day.value, this.time.value)); };
-        this.day.onchange = fromFields; this.time.onchange = fromFields;
+        // Eigene Auswahl statt <input type=time>: Das zeigt je nach Gerätesprache AM/PM.
+        this.hour = el('select', { ariaLabel: 'Stunde' }); this.minute = el('select', { ariaLabel: 'Minute' });
+        const fromFields = () => this.setTime(berlinToMs(this.day.value, `${this.hour.value}:${this.minute.value}`));
+        for (const s of [this.day, this.hour, this.minute]) s.onchange = fromFields;
         const step = (direction, label) => {
           const b = button(direction < 0 ? '−5' : '+5', () => this.setTime(stepFive(this.when ?? Date.now(), direction)), '');
           b.ariaLabel = label; return b;
         };
-        this.timeRow = el('div', { className: 'time' }, this.day, step(-1, '5 Minuten früher'), this.time, step(1, '5 Minuten später'));
+        this.timeRow = el('div', { className: 'time' }, this.day, step(-1, '5 Minuten früher'), el('span', { className: 'clock' }, this.hour, ':', this.minute), step(1, '5 Minuten später'));
         if (this.to) setTimeout(() => this.plan());
       }
       this.update();
       return [this.places, this.modeRow, this.quickRow, this.timeRow, this.results];
     },
 
-    /** Aktualisiert die Teile einzeln, damit ein offenes Eingabefeld den Fokus behält. */
+    /** Aktualisiert die Teile einzeln, damit die Zeitauswahl den Fokus behält. */
     update() {
       const field = (side, label) => button([el('small', {}, label), this[side] ? short(this[side].name) : 'Ziel wählen …'], () => this.pick(side), `field${this[side] ? '' : ' empty'}`);
       const swap = button(icon('arrows-sort'), () => {
@@ -407,12 +408,17 @@ function routeView({ from, to } = {}) {
       const days = Array.from({ length: 14 }, (_, i) => berlinParts(Date.now() + i * 86400000).day);
       if (!days.includes(shown.day)) days.unshift(shown.day);
       const names = { [berlinParts(Date.now()).day]: 'Heute', [berlinParts(Date.now() + 86400000).day]: 'Morgen' };
-      if (document.activeElement !== this.day) {
-        this.day.replaceChildren(...days.map((d) => el('option', { value: d },
-          names[d] ?? new Date(`${d}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric', timeZone: 'UTC' }))));
-        this.day.value = shown.day;
-      }
-      if (document.activeElement !== this.time) this.time.value = shown.time;
+      const fill = (select, values, value, text = (v) => v) => {
+        select.replaceChildren(...values.map((v) => el('option', { value: v }, text(v))));
+        select.value = value;
+      };
+      const [hour, minute] = shown.time.split(':');
+      const two = (n) => String(n).padStart(2, '0');
+      const minutes = Array.from({ length: 12 }, (_, i) => two(i * 5));
+      fill(this.day, days, shown.day, (d) => names[d]
+        ?? new Date(`${d}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric', timeZone: 'UTC' }));
+      fill(this.hour, Array.from({ length: 24 }, (_, i) => two(i)), hour);
+      fill(this.minute, minutes.includes(minute) ? minutes : [...minutes, minute].sort(), minute);
 
       const options = [...(this.data?.direct ?? []).map((i) => ({ ...i, walkOnly: true })), ...(this.data?.itineraries ?? [])];
       this.results.replaceChildren(...[

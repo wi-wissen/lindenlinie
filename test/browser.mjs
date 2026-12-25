@@ -49,8 +49,13 @@ await step('Zeit schnell ändern', async () => {
   if (Math.abs(Date.parse(timeOf(r)) - Date.now() - 600000) > 5000) throw new Error('falsche Zeit');
   [r] = await Promise.all([planned(), page.click('text=+5')]);
   if (Date.parse(timeOf(r)) % 300000) throw new Error('nicht gerundet');
-  [r] = await Promise.all([planned(), page.selectOption('.time select', { label: 'Morgen' })]);
+  [r] = await Promise.all([planned(), page.selectOption('[aria-label=Tag]', { label: 'Morgen' })]);
   if (Date.parse(timeOf(r)) < Date.now() + 80000000) throw new Error('nicht morgen');
+  [r] = await Promise.all([planned(), page.selectOption('[aria-label=Stunde]', '18')]);
+  const local = new Date(timeOf(r)).toLocaleTimeString('de-DE', { hour: '2-digit', timeZone: 'Europe/Berlin' });
+  if (!local.startsWith('18')) throw new Error(`Stunde ist ${local}`);
+  await page.waitForSelector('#body .busy', { state: 'detached' });
+  if (/\b[AP]M\b/.test(await page.locator('body').innerText())) throw new Error('AM/PM sichtbar');
   await shot('zeit');
   [r] = await Promise.all([planned(), page.click('text=Jetzt')]);
   if (timeOf(r)) throw new Error('nicht jetzt');
