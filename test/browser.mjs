@@ -38,15 +38,35 @@ await step('Suche, Leipzig zuerst', async () => {
   console.log('     erster Treffer:', (await page.locator('#body .row').first().innerText()).replace(/\s+/g, ' '));
 });
 await step('Route', async () => {
-  await page.click('#body .row >> nth=0'); await page.click('text=Route hierhin'); await page.click('text=Verbindungen suchen');
+  await page.click('#body .row >> nth=0'); await page.click('text=Route hierhin');
   await page.waitForSelector('text=Fußweg'); await shot('route');
   console.log('     zu Fuß angeboten:', await page.locator('text=Zu Fuß').count() > 0);
+});
+await step('Zeit schnell ändern', async () => {
+  const planned = () => page.waitForResponse((r) => r.url().includes('/plan') && r.ok());
+  const timeOf = (r) => new URL(r.url()).searchParams.get('time');
+  let [r] = await Promise.all([planned(), page.click('text=in 10 min')]);
+  if (Math.abs(Date.parse(timeOf(r)) - Date.now() - 600000) > 5000) throw new Error('falsche Zeit');
+  [r] = await Promise.all([planned(), page.click('text=+5')]);
+  if (Date.parse(timeOf(r)) % 300000) throw new Error('nicht gerundet');
+  [r] = await Promise.all([planned(), page.selectOption('.time select', { label: 'Morgen' })]);
+  if (Date.parse(timeOf(r)) < Date.now() + 80000000) throw new Error('nicht morgen');
+  await shot('zeit');
+  [r] = await Promise.all([planned(), page.click('text=Jetzt')]);
+  if (timeOf(r)) throw new Error('nicht jetzt');
+  await page.waitForSelector('#body .busy', { state: 'detached' });
 });
 await step('Verbindung mit Linie auf Karte', async () => {
   await page.locator('#body .row', { hasText: 'Fußweg' }).first().click(); await page.waitForSelector('text=/Stand vor/'); await shot('verbindung');
 });
 await step('Verlauf', async () => {
   await page.click('#close'); await page.click('#searchbtn'); await page.waitForSelector('text=Zuletzt gesucht');
+});
+await step('Baustellen', async () => {
+  await page.click('#close'); await page.click('[data-tab=more]'); await page.click('text=Baustellen und Sperrungen');
+  await page.waitForSelector('text=/Stand \\d/'); await page.click('text=Nur Vollsperrungen'); await shot('baustellen');
+  console.log('     Vollsperrungen gelistet:', await page.locator('#body .row').count());
+  await page.click('#body .row >> nth=0'); await shot('baustelle');
 });
 await step('Hell/Dunkel umschalten behält Ebenen', async () => {
   await page.click('#close'); await page.click('[data-tab=more]');

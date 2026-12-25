@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   groupStops, toDeparture, feedUrls, stationFeatures, vehicleFeatures,
   decodePolyline, distance, walkMinutes, rankPlaces, remember, applyTrip, brokenTransfer,
+  slimRoadworks, activeRoadworks, nearestFirst, collectAlerts,
+  berlinParts, berlinToMs, stepFive,
 } from '../public/lib.js';
 
 test('Steige werden je Haltestelle zusammengefasst', () => {
@@ -72,4 +74,33 @@ test('Live-Zeiten übernehmen und geplatzten Anschluss erkennen', () => {
 
 test('Linie ohne Namen zeigt das Verkehrsmittel', () => {
   assert.equal(toDeparture({ routeShortName: '?', displayName: '?', mode: 'BUS', place: {} }).line, 'Bus');
+});
+
+test('Baustellen: Unwichtiges fällt weg, Datum und Umkreis zählen', () => {
+  const f = (p, lat = 51) => ({ geometry: { coordinates: [12, lat] }, properties: { meldung: 'keine Meldung', fme_tstamp: '2026-01-02', ...p } });
+  const { items, updated } = slimRoadworks({ features: [
+    f({ adresse: 'A ', sperrart: 'Vollsperrung', beginn: '2026-01-01', ende: '2026-01-31' }),
+    f({ adresse: 'B', sperrart: null, sparte: 'Umzug' }), f({ adresse: 'C', sperrart: 'geringe Einschränkung' }),
+    f({ adresse: 'D', sperrart: null, meldung: 'Umleitung', beginn: '2026-03-01' }, 51.01)] });
+  assert.equal(updated, '2026-01-02');
+  assert.deepEqual(items.map((r) => r.street), ['A', 'D']);
+  assert.deepEqual(activeRoadworks(items, '2026-01-31').map((r) => r.street), ['A']);
+  assert.deepEqual(activeRoadworks(items, '2026-03-01').map((r) => r.street), ['D']);
+  assert.deepEqual(nearestFirst(items, { lat: 51.01, lon: 12 }).map((r) => r.street), ['D', 'A']);
+  assert.equal(nearestFirst(items, { lat: 51.01, lon: 12 }, 300).length, 1);
+});
+
+test('Störungsmeldungen werden überall gefunden, aber nur einmal gezeigt', () => {
+  const alerts = [{ headerText: 'Umleitung', descriptionText: 'Linie 4' }];
+  assert.deepEqual(collectAlerts([{ place: { alerts } }, { alerts }]), [{ title: 'Umleitung', text: 'Linie 4' }]);
+  assert.deepEqual(collectAlerts(undefined), []);
+});
+
+test('Leipziger Zeit im Winter, Sommer und in 5-Minuten-Schritten', () => {
+  assert.equal(new Date(berlinToMs('2026-12-25', '08:00')).toISOString(), '2026-12-25T07:00:00.000Z');
+  assert.equal(new Date(berlinToMs('2026-07-01', '00:30')).toISOString(), '2026-06-30T22:30:00.000Z');
+  assert.equal(new Date(berlinToMs('2026-03-29', '03:30')).toISOString(), '2026-03-29T01:30:00.000Z');
+  assert.deepEqual(berlinParts(Date.parse('2026-12-31T23:10:00Z')), { day: '2027-01-01', time: '00:10' });
+  const at = (m) => Date.parse(`2026-01-01T10:${m}:00Z`);
+  assert.deepEqual([stepFive(at('03'), 1), stepFive(at('03'), -1), stepFive(at('05'), 1)], [at('05'), at('00'), at('10')]);
 });

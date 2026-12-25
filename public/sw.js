@@ -1,5 +1,5 @@
 // Nur die App-Hülle wird gespeichert. Echtzeitdaten kommen immer aus dem Netz.
-const CACHE = 'shell-v4';
+const CACHE = 'shell-v5';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'lib.js', 'theme.js', 'icon.svg', 'icons.svg', 'icon-192.png', 'icon-512.png',
   'manifest.webmanifest', 'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))));

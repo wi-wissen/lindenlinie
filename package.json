@@ -9,11 +9,12 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "start": "python3 -m http.server 8080 -d public",
-    "icons": "node scripts/icons.mjs"
+    "icons": "node scripts/icons.mjs",
+    "baustellen": "node scripts/baustellen.mjs"
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "dependencies": {
     "maplibre-gl": "^4.7.1"
   },

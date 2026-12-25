@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '23 3,11 * * *' # Baustellen auffrischen
 permissions:
   contents: read
   pages: write
@@ -22,6 +24,9 @@ jobs:
         with:
           node-version: 22
       - run: npm test
+      - run: npm run baustellen
+        env:
+          PUBLISHED_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/baustellen.json
       - uses: actions/upload-pages-artifact@v3
         with:
           path: public

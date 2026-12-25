@@ -129,3 +129,54 @@ export function brokenTransfer(legs) {
   }
   return -1;
 }
+
+/** Nur was Wege wirklich stört: ohne Umzüge, Halteverbote und geringe Einschränkungen. */
+export function slimRoadworks(geojson) {
+  const items = geojson.features.flatMap(({ geometry, properties: p }) => {
+    const note = p.meldung && p.meldung !== 'keine Meldung' ? p.meldung.trim() : '';
+    if (!geometry || (!note && (!p.sperrart || p.sperrart === 'geringe Einschränkung'))) return [];
+    const [lon, lat] = geometry.coordinates;
+    return [{ lon, lat, street: (p.adresse ?? '').trim(), kind: p.sperrart ?? 'Hinweis', reason: p.sparte ?? '', note, from: p.beginn, to: p.ende }];
+  });
+  return { updated: geojson.features[0]?.properties.fme_tstamp ?? null, items };
+}
+
+/** Heute gültige Einträge; `today` als JJJJ-MM-TT. */
+export const activeRoadworks = (items, today) => items.filter((r) => (!r.from || r.from <= today) && (!r.to || r.to >= today));
+
+/** Nach Entfernung sortiert, optional nur im Umkreis (Meter). */
+export const nearestFirst = (items, here, radius = Infinity) => items
+  .map((r) => ({ ...r, meters: distance(here, r) }))
+  .filter((r) => r.meters <= radius)
+  .sort((a, b) => a.meters - b.meters);
+
+/** Störungsmeldungen, egal ob sie an Halt, Fahrt oder Abschnitt hängen. Ohne Doppelte. */
+export function collectAlerts(node, found = new Map()) {
+  if (Array.isArray(node)) node.forEach((n) => collectAlerts(n, found));
+  else if (node && typeof node === 'object') {
+    for (const a of node.alerts ?? []) {
+      const title = a.headerText || a.descriptionText;
+      if (title) found.set(title, { title, text: a.headerText ? a.descriptionText ?? '' : '' });
+    }
+    for (const [key, value] of Object.entries(node)) if (key !== 'alerts') collectAlerts(value, found);
+  }
+  return [...found.values()];
+}
+
+/** Datum (JJJJ-MM-TT) und Uhrzeit (HH:MM) in Leipzig, unabhängig von der Zeitzone des Geräts. */
+export function berlinParts(ms) {
+  const [day, time] = new Date(ms).toLocaleString('sv-SE', { timeZone: 'Europe/Berlin' }).split(' ');
+  return { day, time: time.slice(0, 5) };
+}
+export function berlinToMs(day, time) {
+  const wall = Date.parse(`${day}T${time}:00Z`);
+  const offsetAt = (ms) => { const p = berlinParts(ms); return Date.parse(`${p.day}T${p.time}:00Z`) - ms; };
+  const guess = wall - offsetAt(wall);
+  return wall - offsetAt(guess);
+}
+
+/** Zum nächsten 5-Minuten-Schritt vor oder zurück. */
+export const stepFive = (ms, direction) => {
+  const five = 300000;
+  return direction > 0 ? (Math.floor(ms / five) + 1) * five : (Math.ceil(ms / five) - 1) * five;
+};

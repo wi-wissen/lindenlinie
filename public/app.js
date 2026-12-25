@@ -1,6 +1,8 @@
 import {
   groupStops, toDeparture, feedUrls, stationFeatures, vehicleFeatures,
   decodePolyline, distance, walkMinutes, rankPlaces, remember, applyTrip, brokenTransfer,
+  activeRoadworks, nearestFirst, collectAlerts,
+  berlinParts, berlinToMs, stepFive,
 } from './lib.js';
 
 const API = 'https://api.transitous.org/api/';
@@ -9,6 +11,7 @@ const PROVIDERS = {
   nextbike: { url: 'https://gbfs.nextbike.net/maps/gbfs/v2/nextbike_le/gbfs.json', color: '#0d9488', label: 'nextbike', what: 'Leihrad' },
   dott: { url: 'https://gbfs.api.ridedott.com/public/v2/leipzig/gbfs.json', color: '#ea580c', label: 'Dott', what: 'E-Scooter' },
 };
+const LVB_NEWS = 'https://www.l.de/baustellen';
 const CENTER = { lat: 51.3397, lon: 12.3805 };
 const $ = (id) => document.getElementById(id);
 const collection = (features) => ({ type: 'FeatureCollection', features });
@@ -103,7 +106,8 @@ function paintStar() {
   $('fav').onclick = () => { toggleFavorite(place); paintStar(); };
 }
 function redraw(view) {
-  if (current() !== view) return;
+  if (!view || current() !== view) return;
+  if (view.update) return view.update();
   const top = $('sheet').scrollTop;
   $('body').replaceChildren(...view.render().filter(Boolean));
   $('sheet').scrollTop = top;
@@ -131,6 +135,57 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
 const status = (view) => view.error
   ? el('p', { className: 'late' }, `Nicht abrufbar (${view.error}). `, button('Erneut', refresh))
   : el('p', { className: 'mute' }, view.fetched ? `Stand vor ${Math.round((Date.now() - view.fetched) / 1000)} s` : 'Lade …');
+
+const alertBoxes = (data) => collectAlerts(data).map((a) => el('div', { className: 'alert' }, icon('alert-triangle'),
+  el('div', {}, el('strong', {}, a.title), a.text && el('p', {}, a.text))));
+
+// ---------- Baustellen der Stadt (einmal täglich neu) ----------
+let roadworks = { updated: null, items: [] };
+const germanDate = (iso) => (iso ? iso.split('-').reverse().join('.') : 'offen');
+async function loadRoadworks() {
+  try {
+    const data = await getJson('baustellen.json');
+    const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+    roadworks = { updated: data.updated, items: activeRoadworks(data.items, today) };
+    map.getSource('roadworks')?.setData(collection(roadworkFeatures()));
+    redraw(current());
+    report('roadworks');
+  } catch (e) { report('roadworks', `Baustellen nicht abrufbar (${e.message})`); }
+}
+const roadworkFeatures = () => roadworks.items.map((r, index) => ({
+  type: 'Feature', geometry: { type: 'Point', coordinates: [r.lon, r.lat] }, properties: { index, full: r.kind === 'Vollsperrung' },
+}));
+const roadworkSource = () => el('p', { className: 'mute' }, `Quelle: Stadt Leipzig, Stand ${germanDate(roadworks.updated)}. Ob Bahn oder Bus betroffen sind, steht dort nicht.`);
+const roadworkRow = (r) => row(icon('barrier-block'), r.street || 'Ohne Adresse', `${r.kind} · bis ${germanDate(r.to)}`,
+  r.meters === undefined ? '' : r.meters < 1000 ? `${Math.round(r.meters)} m` : `${(r.meters / 1000).toFixed(1).replace('.', ',')} km`,
+  () => { focusMap([r.lon, r.lat], 17); open(roadworkView(r)); });
+const roadworkView = (r) => ({
+  title: r.street || 'Baustelle',
+  render: () => [
+    el('p', {}, el('strong', {}, r.kind), r.reason ? ` · ${r.reason}` : ''),
+    r.note && el('p', {}, r.note),
+    el('p', {}, `${germanDate(r.from)} bis ${germanDate(r.to)}`), roadworkSource(),
+  ],
+});
+function roadworksView(here, title = 'Baustellen', radius) {
+  return {
+    title, onlyFull: false,
+    render() {
+      const all = nearestFirst(roadworks.items, here, radius);
+      const list = all.filter((r) => !this.onlyFull || r.kind === 'Vollsperrung');
+      return [
+        el('div', { className: 'chips' },
+          button('Alle', () => { this.onlyFull = false; redraw(this); }, this.onlyFull ? '' : 'on'),
+          button('Nur Vollsperrungen', () => { this.onlyFull = true; redraw(this); }, this.onlyFull ? 'on' : '')),
+        roadworkSource(),
+        el('a', { className: 'btn', href: LVB_NEWS, target: '_blank', rel: 'noopener' }, 'Umleitungen bei der LVB'),
+        ...list.slice(0, 60).map(roadworkRow),
+        !list.length && el('p', {}, 'Keine Einträge.'),
+        list.length > 60 && el('p', { className: 'mute' }, `Die nächsten 60 von ${list.length}. Alle sind auf der Karte.`),
+      ];
+    },
+  };
+}
 
 // ---------- Standort ----------
 let position;
@@ -166,7 +221,11 @@ function stopView(stop) {
             d.cancelled ? '–' : min < 1 ? 'jetzt' : `${min} min`),
           () => open(tripView(d)), d.cancelled ? 'cancelled' : '');
       });
-      return [chips, status(this), ...rows, this.data && !rows.length && el('p', {}, 'Keine Abfahrten gefunden.')];
+      const works = nearestFirst(roadworks.items, stop, 300);
+      return [chips, ...alertBoxes(this.data), status(this),
+        works.length > 0 && row(icon('barrier-block'), works.length === 1 ? '1 Baustelle im Umkreis' : `${works.length} Baustellen im Umkreis`, 'bis 300 m um die Haltestelle', '',
+          () => open(roadworksView(stop, `Rund um ${short(stop.name)}`, 300))),
+        ...rows, this.data && !rows.length && el('p', {}, 'Keine Abfahrten gefunden.')];
     },
   };
   return view;
@@ -188,7 +247,7 @@ function tripView(departure) {
       if (!this.leg) return [status(this)];
       const stops = [this.leg.from, ...(this.leg.intermediateStops ?? []), this.leg.to];
       let marked = false;
-      return [status(this), ...stops.map((s) => {
+      return [...alertBoxes(this.leg), status(this), ...stops.map((s) => {
         const planned = s.scheduledDeparture ?? s.scheduledArrival;
         const actual = s.departure ?? s.arrival;
         const gone = Date.parse(actual) < Date.now() - 30000;
@@ -263,49 +322,102 @@ function placeView(place) {
   };
 }
 function pickPlace(place) {
-  map.jumpTo({ center: [place.lon, place.lat], zoom: 16 });
+  focusMap([place.lon, place.lat], 16);
   marker.setLngLat([place.lon, place.lat]).addTo(map);
   open(place.stopId ? stopView(place) : placeView(place));
 }
 
 // ---------- Route ----------
 function routeView({ from, to } = {}) {
+  const QUICK = [[0, 'Jetzt'], [10, 'in 10 min'], [20, 'in 20 min'], [30, 'in 30 min'], [60, 'in 1 Std']];
   const view = {
-    title: 'Route', full: true, from: from ?? { name: 'Mein Standort', kind: 'HERE' }, to, arriveBy: false, when: '',
+    title: 'Route', full: true, from: from ?? { name: 'Mein Standort', kind: 'HERE' }, to,
+    arriveBy: false, quick: 0, when: null, // when: Zeitpunkt in ms, null bedeutet jetzt
+    run: 0,
+
     pick(side) {
-      open(searchView((p) => { this[side] = p; this.data = undefined; history.back(); }, side === 'from' ? 'Start' : 'Ziel'));
+      open(searchView((p) => { this[side] = p; this.data = undefined; history.back(); this.plan(); }, side === 'from' ? 'Start' : 'Ziel'));
+    },
+    setTime(when, quick = null) {
+      this.when = when; this.quick = quick;
+      this.update();
+      clearTimeout(this.debounce);
+      this.debounce = setTimeout(() => this.plan(), quick === null ? 500 : 0);
     },
     async plan() {
-      if (!this.to) return this.pick('to');
-      this.loading = true; this.error = undefined; redraw(this);
+      if (!this.to) return;
+      const run = ++this.run;
+      this.loading = true; this.error = undefined; this.update();
       try {
         for (const side of ['from', 'to']) if (this[side].kind === 'HERE') Object.assign(this[side], await locate());
         const at = (p) => p.stopId ?? `${p.lat},${p.lon}`;
         const q = new URLSearchParams({ fromPlace: at(this.from), toPlace: at(this.to), numItineraries: '4', directModes: 'WALK', maxDirectTime: '7200' });
         if (this.when) q.set('time', new Date(this.when).toISOString());
         if (this.arriveBy) q.set('arriveBy', 'true');
-        this.data = await getJson(`${API}v5/plan?${q}`);
+        const data = await getJson(`${API}v5/plan?${q}`);
+        if (run !== this.run) return; // inzwischen wurde neu gesucht
+        this.data = data;
         save('routes', remember(load('routes'), { from: this.from, to: this.to }, (r) => `${r.from.name}>${r.to.name}`, 6));
-      } catch (e) { this.error = e.message; }
+      } catch (e) {
+        if (run !== this.run) return;
+        this.error = e.message; this.data = undefined;
+      }
       this.loading = false;
-      redraw(this);
+      this.update();
     },
+
     render() {
-      const field = (side, label) => button(`${label}: ${this[side]?.name ?? 'wählen …'}`, () => this.pick(side), 'field');
-      const when = el('input', { type: 'datetime-local', className: 'field', value: this.when, ariaLabel: 'Zeitpunkt, leer bedeutet jetzt' });
-      when.onchange = () => { this.when = when.value; };
-      const mode = (arrive, text) => button(text, () => { this.arriveBy = arrive; redraw(this); }, this.arriveBy === arrive ? 'on' : '');
-      const options = [
-        ...(this.data?.direct ?? []).map((i) => ({ ...i, walkOnly: true })),
-        ...(this.data?.itineraries ?? []),
-      ];
-      return [
-        field('from', 'Von'), field('to', 'Nach'),
-        el('div', { className: 'chips' }, mode(false, 'Abfahrt'), mode(true, 'Ankunft'),
-          button([icon('arrows-sort'), ' Tauschen'], () => { [this.from, this.to] = [this.to ?? this.from, this.to ? this.from : undefined]; this.data = undefined; redraw(this); })),
-        when,
-        button(this.loading ? 'Suche …' : 'Verbindungen suchen', () => this.plan(), 'btn primary'),
-        this.error && el('p', { className: 'late' }, `Route nicht möglich (${this.error}).`),
+      if (!this.results) {
+        this.places = el('div'); this.quickRow = el('div', { className: 'chips' }); this.modeRow = el('div', { className: 'seg' }); this.results = el('div');
+        this.day = el('select', { ariaLabel: 'Tag' });
+        this.time = el('input', { type: 'time', ariaLabel: 'Uhrzeit', required: true });
+        const fromFields = () => { if (this.day.value && this.time.value) this.setTime(berlinToMs(this.day.value, this.time.value)); };
+        this.day.onchange = fromFields; this.time.onchange = fromFields;
+        const step = (direction, label) => {
+          const b = button(direction < 0 ? '−5' : '+5', () => this.setTime(stepFive(this.when ?? Date.now(), direction)), '');
+          b.ariaLabel = label; return b;
+        };
+        this.timeRow = el('div', { className: 'time' }, this.day, step(-1, '5 Minuten früher'), this.time, step(1, '5 Minuten später'));
+        if (this.to) setTimeout(() => this.plan());
+      }
+      this.update();
+      return [this.places, this.modeRow, this.quickRow, this.timeRow, this.results];
+    },
+
+    /** Aktualisiert die Teile einzeln, damit ein offenes Eingabefeld den Fokus behält. */
+    update() {
+      const field = (side, label) => button([el('small', {}, label), this[side] ? short(this[side].name) : 'Ziel wählen …'], () => this.pick(side), `field${this[side] ? '' : ' empty'}`);
+      const swap = button(icon('arrows-sort'), () => {
+        if (!this.to) return;
+        [this.from, this.to] = [this.to, this.from]; this.data = undefined; this.plan();
+      }, 'swap');
+      swap.ariaLabel = 'Start und Ziel tauschen';
+      this.places.replaceChildren(el('div', { className: 'places' }, el('div', {}, field('from', 'Von'), field('to', 'Nach')), swap));
+
+      const mode = (arrive, text) => button(text, () => {
+        this.arriveBy = arrive;
+        // "Ankunft jetzt" ergibt keinen Sinn, deshalb eine sinnvolle Vorgabe.
+        if (arrive && !this.when) this.setTime(stepFive(Date.now() + 30 * 60000, 1)); else { this.update(); this.plan(); }
+      }, this.arriveBy === arrive ? 'on' : '');
+      this.modeRow.replaceChildren(mode(false, 'Abfahrt'), mode(true, 'Ankunft'));
+      this.quickRow.replaceChildren(...QUICK.filter(([m]) => m || !this.arriveBy).map(([minutes, text]) =>
+        button(text, () => this.setTime(minutes ? Date.now() + minutes * 60000 : null, minutes), this.quick === minutes ? 'on' : '')));
+
+      const shown = berlinParts(this.when ?? Date.now());
+      const days = Array.from({ length: 14 }, (_, i) => berlinParts(Date.now() + i * 86400000).day);
+      if (!days.includes(shown.day)) days.unshift(shown.day);
+      const names = { [berlinParts(Date.now()).day]: 'Heute', [berlinParts(Date.now() + 86400000).day]: 'Morgen' };
+      if (document.activeElement !== this.day) {
+        this.day.replaceChildren(...days.map((d) => el('option', { value: d },
+          names[d] ?? new Date(`${d}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric', timeZone: 'UTC' }))));
+        this.day.value = shown.day;
+      }
+      if (document.activeElement !== this.time) this.time.value = shown.time;
+
+      const options = [...(this.data?.direct ?? []).map((i) => ({ ...i, walkOnly: true })), ...(this.data?.itineraries ?? [])];
+      this.results.replaceChildren(...[
+        this.loading && el('p', { className: 'mute' }, 'Suche Verbindungen …'),
+        this.error && el('p', { className: 'late' }, `Route nicht möglich (${this.error}). `, button('Erneut', () => this.plan())),
         this.data && !options.length && el('p', {}, 'Keine Verbindung gefunden.'),
         ...options.map((i) => {
           const rides = i.legs.filter((l) => l.mode !== 'WALK');
@@ -315,11 +427,12 @@ function routeView({ from, to } = {}) {
             i.walkOnly ? 'Zu Fuß' : `${i.transfers === 0 ? 'direkt' : i.transfers === 1 ? '1 Umstieg' : `${i.transfers} Umstiege`} · ${Math.round(walk / 60)} min Fußweg`,
             `${Math.round(i.duration / 60)} min`, () => open(itineraryView(i)));
         }),
-        !this.data && load('routes').length > 0 && el('h2', {}, 'Letzte Routen'),
-        ...(this.data ? [] : load('routes').map((r) => row(icon('history'), `${r.from.name} → ${r.to.name}`, '', '', () => {
+        !this.data && !this.loading && load('routes').length > 0 && el('h2', {}, 'Letzte Routen'),
+        ...(this.data || this.loading ? [] : load('routes').map((r) => row(icon('history'), `${short(r.from.name)} → ${short(r.to.name)}`, '', '', () => {
           this.from = { ...r.from }; this.to = { ...r.to }; this.plan();
         }))),
-      ];
+      ].filter(Boolean));
+      this.results.classList.toggle('busy', !!this.loading);
     },
   };
   return view;
@@ -335,7 +448,7 @@ function itineraryView(itinerary) {
     render() {
       const broken = brokenTransfer(this.legs);
       return [
-        status(this),
+        ...alertBoxes(this.legs), status(this),
         broken >= 0 && el('p', { className: 'late' }, 'Achtung: Ein Anschluss klappt voraussichtlich nicht. Bitte neu suchen.'),
         ...this.legs.map((l, i) => {
           const name = (n) => (n === 'START' ? 'Start' : n === 'END' ? 'Ziel' : n);
@@ -356,7 +469,7 @@ function nearbyView() {
     title: 'In der Nähe', every: 30000,
     async fetch() {
       const here = await locate();
-      map.easeTo({ center: [here.lon, here.lat], zoom: 16 });
+      focusMap([here.lon, here.lat], 16);
       const d = 0.006;
       const platforms = await getJson(`${API}v1/map/stops?min=${here.lat - d},${here.lon - d * 1.6}&max=${here.lat + d},${here.lon + d * 1.6}`);
       this.stops = groupStops(platforms).map((s) => ({ ...s, meters: distance(here, s) })).sort((a, b) => a.meters - b.meters).slice(0, 8);
@@ -367,7 +480,7 @@ function nearbyView() {
           .map((f) => ({ f, meters: distance(position, { lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1] }) }))
           .sort((a, b) => a.meters - b.meters)[0];
         return near && row(icon(key === 'dott' ? 'scooter-electric' : 'bike'), `${p.what} (${p.label})`, near.f.properties.name ?? 'frei stehend',
-          `${walkMinutes(near.meters)} min`, () => { map.easeTo({ center: near.f.geometry.coordinates, zoom: 18 }); open(rentalView(key, near.f.properties)); });
+          `${walkMinutes(near.meters)} min`, () => { focusMap(near.f.geometry.coordinates, 18); open(rentalView(key, near.f.properties)); });
       });
       return [status(this),
         ...(this.stops ?? []).map(({ meters, ...s }) => row(icon('bus-stop'), short(s.name), `${Math.round(meters)} m Luftlinie`, `${walkMinutes(meters)} min`, () => pickPlace({ ...s, kind: 'STOP' }))),
@@ -393,12 +506,15 @@ const moreView = () => ({
     const owner = location.hostname.endsWith('.github.io') && location.hostname.split('.')[0];
     return [
       el('h2', {}, 'Darstellung'), el('div', { className: 'chips' }, choose('auto', 'Automatisch'), choose('light', 'Hell'), choose('dark', 'Dunkel')),
+      el('h2', {}, 'Verkehrslage'), row(icon('barrier-block'), 'Baustellen und Sperrungen', `${roadworks.items.length} aktuell in Leipzig`, '', () => open(roadworksView(position ?? CENTER))),
       el('h2', {}, 'Netzplan'), link(NETWORK_MAP, 'LVB-Liniennetzplan öffnen'),
       el('h2', {}, 'Meine Daten'), el('p', { className: 'mute' }, 'Favoriten und Verlauf bleiben auf diesem Gerät. Suchen und Routen gehen an Transitous.'),
       button('Verlauf löschen', () => { save('history', []); save('routes', []); }),
       el('h2', {}, 'Info'),
       el('p', {}, 'Inoffizieller Prototyp, nicht von LVB, nextbike oder Dott.'),
       el('p', {}, 'Fahrplan und Echtzeit: Transitous. Karte: OpenFreeMap, © OpenMapTiles, Daten von OpenStreetMap.'),
+      el('p', {}, 'Baustellen: Stadt Leipzig, Verkehrsraumeinschränkungen, gefiltert, ', el('a', { href: 'https://www.govdata.de/dl-de/by-2-0', target: '_blank', rel: 'noopener' }, 'Datenlizenz Deutschland Namensnennung 2.0'), '.'),
+      link('https://opendata.leipzig.de/dataset/verkehrsraumeinschrankungen-punkte-stadt-leipzig', 'Baustellen-Datensatz'),
       link('https://transitous.org/sources/', 'Datenquellen'),
       owner ? link(`https://github.com/${owner}/${location.pathname.split('/')[1]}/issues`, 'Kontakt und Fehler melden')
         : el('p', {}, 'Kontakt: wird vor der Veröffentlichung ergänzt.'),
@@ -412,7 +528,7 @@ function rentalView(key, props) {
     render: () => [
       props.count !== undefined && el('p', {}, `${props.count} Räder verfügbar`),
       props.battery >= 0 && el('p', {}, `Akku ${Math.round(props.battery * (props.battery <= 1 ? 100 : 1))} %`),
-      props.range >= 0 && el('p', {}, `Reichweite ca. ${(props.range / 1000).toFixed(1)} km`),
+      props.range >= 0 && el('p', {}, `Reichweite ca. ${(props.range / 1000).toFixed(1).replace('.', ',')} km`),
       props.link && el('a', { className: 'btn primary', href: props.link, target: '_blank', rel: 'noopener' }, `Bei ${p.label} öffnen`),
     ],
   };
@@ -425,13 +541,16 @@ let stopFeatures = [];
 let routeFeatures = [];
 const map = new maplibregl.Map({
   container: 'map', style: styleUrl(), center: [CENTER.lon, CENTER.lat], zoom: 15,
-  attributionControl: { compact: true, customAttribution: '<a href="https://transitous.org/sources/">Transitous &amp; Quellen</a> · nextbike · Dott' },
+  attributionControl: { compact: true, customAttribution: '<a href="https://transitous.org/sources/">Transitous &amp; Quellen</a> · nextbike · Dott · Stadt Leipzig' },
 });
 const marker = new maplibregl.Marker({ color: '#dc2626' });
 geolocate = new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true });
 geolocate.on('geolocate', (p) => { position = { lat: p.coords.latitude, lon: p.coords.longitude }; report('geo'); });
 geolocate.on('error', () => report('geo', 'Standort nicht verfügbar'));
 map.addControl(geolocate, 'bottom-right');
+
+/** Zeigt einen Punkt im freien Kartenteil oberhalb des Infoblatts. */
+const focusMap = (center, zoom) => map.easeTo({ center, zoom, offset: [0, -innerHeight * 0.22] });
 
 /** Quellen und Ebenen. Läuft nach jedem Stilwechsel erneut. */
 function addLayers() {
@@ -454,6 +573,12 @@ function addLayers() {
       layout: { 'text-field': ['to-string', ['get', 'count']], 'text-size': 12, 'text-font': ['Noto Sans Regular'], 'text-allow-overlap': true },
       paint: { 'text-color': '#fff' } });
   }
+  source('roadworks', roadworkFeatures());
+  map.addLayer({ id: 'roadworks', type: 'circle', source: 'roadworks', minzoom: 12.5, paint: {
+    'circle-color': ['case', ['get', 'full'], '#dc2626', '#f59e0b'], 'circle-radius': 9, 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5 } });
+  map.addLayer({ id: 'roadworks-count', type: 'symbol', source: 'roadworks', minzoom: 12.5,
+    layout: { 'text-field': '!', 'text-size': 14, 'text-font': ['Noto Sans Regular'], 'text-allow-overlap': true },
+    paint: { 'text-color': '#fff', 'text-halo-color': '#fff', 'text-halo-width': 0.7 } });
   source('stops', stopFeatures);
   map.addLayer({ id: 'stops', type: 'circle', source: 'stops', paint: {
     'circle-color': '#0b3b8c', 'circle-radius': 9, 'circle-stroke-color': '#ffd21f', 'circle-stroke-width': 3,
@@ -462,7 +587,7 @@ function addLayers() {
 }
 function applyLayer(box) {
   for (const id of [box.value, `${box.value}-count`]) {
-    if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', box.checked && !(routeFeatures.length && box.value !== 'stops') ? 'visible' : 'none');
+    if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', box.checked && !(routeFeatures.length && box.value in PROVIDERS) ? 'visible' : 'none');
   }
 }
 function showRoute(legs) {
@@ -511,16 +636,18 @@ async function loadProvider(name) {
     report(name);
   } catch (e) { report(name, `${PROVIDERS[name].label} nicht abrufbar (${e.message})`); }
 }
-for (const name of [...Object.keys(PROVIDERS), 'stops']) {
+for (const name of [...Object.keys(PROVIDERS), 'roadworks', 'stops']) {
   map.on('click', name, (e) => {
-    // Haltestellen liegen oben und gewinnen bei Überlappung.
-    if (name !== 'stops' && map.queryRenderedFeatures(e.point, { layers: ['stops'] }).length) return;
+    // Die oberste Ebene gewinnt bei Überlappung.
+    const above = name === 'stops' ? [] : name === 'roadworks' ? ['stops'] : ['stops', 'roadworks'];
+    if (above.length && map.queryRenderedFeatures(e.point, { layers: above }).length) return;
     const props = e.features[0].properties;
-    open(name === 'stops' ? stopView(props) : rentalView(name, props));
+    open(name === 'stops' ? stopView(props) : name === 'roadworks' ? roadworkView(roadworks.items[props.index]) : rentalView(name, props));
   });
 }
 map.once('load', () => {
   loadStops();
+  loadRoadworks();
   Object.keys(PROVIDERS).forEach(loadProvider);
   map.on('moveend', loadStops);
   setInterval(() => { if (!document.hidden) Object.keys(PROVIDERS).forEach(loadProvider); }, 60000);
