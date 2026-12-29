@@ -4,7 +4,7 @@ import {
   groupStops, toDeparture, feedUrls, stationFeatures, vehicleFeatures,
   decodePolyline, distance, walkMinutes, rankPlaces, remember, applyTrip, brokenTransfer,
   slimRoadworks, activeRoadworks, nearestFirst, collectAlerts,
-  berlinParts, berlinToMs, stepFive, planAttempts, searchHits, lineDirections, monitorDepartures, dueReminders, toIcs,
+  berlinParts, berlinToMs, stepFive, planAttempts, searchHits, lineDirections, monitorDepartures, dropFinished, dueReminders, toIcs,
 } from '../public/lib.js';
 
 test('Steige werden je Haltestelle zusammengefasst', () => {
@@ -154,4 +154,12 @@ test('Monitor zeigt nur gewählte Linien und Richtungen, nach Zeit sortiert', ()
   const items = [{ stop: { stopId: 'a' }, line: '10', dir: '1' }, { stop: { stopId: 'b' }, line: '4', dir: '0' }];
   const rows = monitorDepartures(items, new Map([['a', a], ['b', [d('4', '0', 6, 'Y', 't5')]]]));
   assert.deepEqual(rows.map((x) => x.tripId), ['t1', 't5', 't4']);
+});
+
+test('Beendete Fahrten werden beim Weitermachen weggelassen', () => {
+  const now = Date.parse('2026-01-01T12:00:00Z');
+  const trip = (endTime) => ({ legs: [{ endTime }] });
+  const list = { title: 'Route' };
+  assert.equal(dropFinished([list, trip('2026-01-01T11:45:00Z')], now).length, 2);
+  assert.deepEqual(dropFinished([list, trip('2026-01-01T11:20:00Z')], now), [list]);
 });

@@ -127,6 +127,12 @@ export function searchHits(results, text, center, wide = false, local = []) {
   return { hits: kept.slice(0, 15), wide: everywhere };
 }
 
+/** Beim Weitermachen: Eine Fahrt, die seit über 30 Minuten vorbei ist, fällt samt allem darüber weg. */
+export function dropFinished(views, now) {
+  const over = views.findIndex((v) => v.legs && !(Date.parse(v.legs.at(-1).endTime) > now - 30 * 60000));
+  return over < 0 ? views : views.slice(0, over);
+}
+
 /** Alle Linien einer Haltestelle, getrennt nach Richtung. */
 export function lineDirections(departures) {
   const found = new Map();

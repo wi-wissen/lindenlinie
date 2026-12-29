@@ -1,6 +1,6 @@
 import {
   groupStops, toDeparture, feedUrls, stationFeatures, vehicleFeatures,
-  decodePolyline, distance, walkMinutes, searchHits, lineDirections, monitorDepartures, remember, applyTrip, brokenTransfer,
+  decodePolyline, distance, walkMinutes, searchHits, lineDirections, monitorDepartures, dropFinished, remember, applyTrip, brokenTransfer,
   activeRoadworks, nearestFirst, collectAlerts,
   berlinParts, berlinToMs, stepFive, planAttempts, dueReminders, toIcs,
 } from './lib.js';
@@ -89,6 +89,7 @@ function times(planned, actual, realTime) {
 let stack = [];
 history.replaceState({ depth: 0 }, ''); // nach dem Neuladen steht hier sonst noch die alte Tiefe
 let timer;
+const kept = {}; // offene Ansichten je Tab, damit man dort weitermachen kann
 const current = () => stack.at(-1);
 
 function draw() {
@@ -96,15 +97,12 @@ function draw() {
   clearInterval(timer);
   $('sheet').hidden = !view;
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === (stack[0]?.tab ?? 'nearby'))); // ohne Blatt sieht man die Karte
-  save('lastTab', { tab: stack[0]?.tab ?? 'map' });
+  // Die letzte Route bleibt im Tab "Route" liegen, egal von wo sie geöffnet wurde.
+  const k = stack.findLastIndex((v) => v.plan && v.to);
+  if (k >= 0) kept.route = stack.slice(k);
   if (!view) return showRoute();
   $('title').textContent = view.title;
   $('sheet').classList.toggle('full', !!view.full);
-  $('action').hidden = !view.action;
-  if (view.action) {
-    const [symbol, label, run] = view.action;
-    $('action').replaceChildren(icon(symbol)); $('action').ariaLabel = label; $('action').title = label; $('action').onclick = run;
-  }
   $('grow').hidden = !!view.full; // hier gibt es auf der Karte nichts zu sehen
   $('back').hidden = stack.length < 2;
   paintStar();
@@ -116,7 +114,12 @@ function draw() {
   }
 }
 function paintStar() {
-  const { place, route } = current() ?? {};
+  const { place, route, action } = current() ?? {};
+  $('action').hidden = !action;
+  if (action) {
+    const [symbol, label, run] = action;
+    $('action').replaceChildren(icon(symbol)); $('action').ariaLabel = label; $('action').title = label; $('action').onclick = run;
+  }
   $('fav').hidden = !place && !route;
   if (!place && !route) return;
   const saved = place ? isFavorite(place) : isFavoriteRoute(route);
@@ -185,6 +188,17 @@ async function refresh() {
 function open(view) {
   stack.push(view);
   history.pushState({ depth: stack.length }, '');
+  draw();
+}
+/** Mehrere Ansichten auf einmal wieder öffnen, mit passender Zurück-Taste. */
+function enter(views) {
+  for (const view of dropFinished(views, Date.now())) {
+    stack.push(view);
+    history.pushState({ depth: stack.length }, '');
+    view.resume?.();
+  }
+  const place = current()?.place;
+  if (place?.lat && place.lon) { marker.setLngLat([place.lon, place.lat]).addTo(map); focusMap([place.lon, place.lat], 16); } else marker.remove();
   draw();
 }
 const closeAll = () => { if (stack.length) history.go(-stack.length); };
@@ -273,7 +287,7 @@ const stopTimes = async (stopId, n) => (await getJson(`${API}v1/stoptimes?stopId
 
 function stopView(stop) {
   const view = {
-    title: short(stop.name), place: { ...stop, kind: 'STOP' }, every: 20000, filter: null,
+    title: short(stop.name), place: { ...stop, kind: 'STOP' }, snapshot: () => ({ type: 'stop', stop }), every: 20000, filter: null,
     async fetch() {
       this.data = await stopTimes(stop.stopId, 30);
     },
@@ -423,7 +437,7 @@ function linesView(stop) {
 
 function tripView(departure) {
   return {
-    title: `${departure.line} → ${departure.headsign}`, every: 30000,
+    title: `${departure.line} → ${departure.headsign}`, every: 30000, snapshot: () => ({ type: 'trip', departure }),
     async fetch() {
       const leg = (await getJson(`${API}v1/trip?tripId=${encodeURIComponent(departure.tripId)}`)).legs[0];
       const first = !this.leg;
@@ -520,7 +534,7 @@ function searchView(onPick, title = 'Suche') {
 
 function placeView(place) {
   return {
-    title: place.name, place,
+    title: place.name, place, snapshot: () => ({ type: 'place', place }),
     render: () => [
       el('p', { className: 'mute' }, place.area ?? ''),
       button('Route hierhin', () => open(routeView({ to: place })), 'btn primary'), ' ',
@@ -543,6 +557,23 @@ function routeView({ from, to } = {}) {
     arriveBy: false, quick: 0, when: null, // when: Zeitpunkt in ms, null bedeutet jetzt
     run: 0,
     get route() { return this.to ? { from: this.from, to: this.to } : null; },
+    get action() { return this.to && ['plus', 'Neue Route', () => this.clear()]; },
+    clear() {
+      this.run += 1; // eine laufende Suche verwerfen
+      Object.assign(this, { from: { name: 'Mein Standort', kind: 'HERE' }, to: undefined, data: undefined, error: undefined, loading: false, arriveBy: false, when: null, quick: 0 });
+      delete kept.route;
+      this.update();
+    },
+    snapshot() {
+      const { arriveBy, quick, when, data, plannedAt, relaxed } = this;
+      return { type: 'route', ...plainRoute({ from: this.from, to: this.to ?? { kind: 'HERE' } }), ...(this.to ? {} : { to: undefined }),
+        state: { arriveBy, quick, when, data, plannedAt, relaxed, query: this.query?.toString() } };
+    },
+    /** Zurück auf dieser Ansicht: Ergebnisse stehen noch da, zu alte werden erneuert. */
+    resume() {
+      if (this.when && this.when < Date.now() - 30 * 60000) Object.assign(this, { when: null, quick: 0, arriveBy: false, plannedAt: 0 });
+      if (this.to && this.data && !this.when && Date.now() - this.plannedAt > 5 * 60000) setTimeout(() => this.plan());
+    },
 
     pick(side) {
       open(searchView((p) => { this[side] = p; this.data = undefined; history.back(); this.plan(); }, side === 'from' ? 'Start' : 'Ziel'));
@@ -572,7 +603,7 @@ function routeView({ from, to } = {}) {
           this.relaxed = i > 0 && i === attempts.length - 1;
           if (data.itineraries.length) break;
         }
-        this.data = data;
+        this.data = data; this.plannedAt = Date.now();
         save('routes', remember(load('routes'), plainRoute(this), routeKey, 6));
       } catch (e) {
         if (run !== this.run) return;
@@ -615,7 +646,7 @@ function routeView({ from, to } = {}) {
           b.ariaLabel = label; return b;
         };
         this.timeRow = el('div', { className: 'time' }, this.day, step(-1, '5 Minuten früher'), el('span', { className: 'clock' }, this.hour, ':', this.minute), step(1, '5 Minuten später'));
-        if (this.to) setTimeout(() => this.plan());
+        if (this.to && !this.data) setTimeout(() => this.plan());
       }
       this.update();
       return [this.places, this.modeRow, this.quickRow, this.timeRow, this.optionRow, this.results];
@@ -729,6 +760,7 @@ function itineraryView(itinerary, target) {
   };
   return {
     title: `${clock(itinerary.startTime)} – ${clock(itinerary.endTime)}`, every: 30000, legs: itinerary.legs, unfolded: new Set(),
+    snapshot() { return { type: 'itinerary', itinerary: { ...itinerary, legs: this.legs }, target: target && plainPlace(target) }; },
     async fetch() { this.legs = await refreshLegs(this.legs); },
     render() {
       const { legs } = this;
@@ -890,7 +922,7 @@ const moreView = () => ({
       el('h2', {}, 'Verkehrslage'), row(icon('barrier-block'), 'Baustellen und Sperrungen', `${roadworks.items.length} aktuell in Leipzig`, '', () => open(roadworksView(position ?? CENTER))),
       el('h2', {}, 'Netzplan'), link(NETWORK_MAP, 'LVB-Liniennetzplan öffnen'),
       el('h2', {}, 'Meine Daten'), el('p', { className: 'mute' }, 'Favoriten und Verlauf bleiben auf diesem Gerät. Suchen und Routen gehen an Transitous.'),
-      button('Verlauf löschen', () => { save('history', []); save('routes', []); }),
+      button('Verlauf löschen', () => { save('history', []); save('routes', []); localStorage.removeItem('session'); delete kept.route; }),
       el('p', { className: 'mute' }, 'Tipp: Drücke lange auf die Karte, um eine Route zu einem beliebigen Punkt zu suchen.'),
       el('h2', {}, 'Info'),
       el('p', {}, 'Inoffizieller Prototyp, nicht von LVB, nextbike oder Dott.'),
@@ -1113,14 +1145,62 @@ $('close').onclick = () => { marker.remove(); closeAll(); };
 $('grow').onclick = () => $('sheet').classList.toggle('full');
 const TABS = { monitor: monitorView, nearby: nearbyView, route: routeView, favorites: favoritesView, more: moreView };
 function goTab(tab) {
-  const show = () => open(Object.assign(TABS[tab](), { tab }));
+  const here = stack[0]?.tab;
+  // Nochmal auf den offenen Tab getippt: zurück auf dessen erste Seite.
+  if (here === tab) { if (stack.length > 1) history.go(1 - stack.length); return; }
+  if (stack.length) {
+    const k = stack.findIndex((v) => v.plan && v.to); // Routen liegen im Tab "Route"
+    kept[here ?? 'nearby'] = here === 'route' ? kept.route : k < 0 ? stack.slice() : stack.slice(0, k);
+  }
+  const show = () => {
+    const views = kept[tab]?.length ? kept[tab] : [TABS[tab]()];
+    // Vom Karten-Tab aus geöffnete Orte haben selbst keinen Tab, dort soll es so bleiben.
+    if (tab !== 'nearby' || !kept.nearby?.length) views[0].tab = tab;
+    enter(views);
+  };
   if (!stack.length) return show();
   addEventListener('popstate', show, { once: true });
   closeAll();
 }
 document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => goTab(b.dataset.tab); });
-// Weiter, wo man aufgehört hat ("map" ist die Karte ohne Blatt). Beim ersten Mal mit dem Monitor, falls es einen gibt.
-const lastTab = loadOne('lastTab')?.tab ?? (monitors().some((m) => m.items.length) ? 'monitor' : 'map');
-if (Object.hasOwn(TABS, lastTab)) goTab(lastTab);
+
+// ---------- Weitermachen nach dem Neustart ----------
+const VIEWS = {
+  stop: (s) => stopView(s.stop),
+  trip: (s) => tripView(s.departure),
+  place: (s) => placeView(s.place),
+  itinerary: (s) => itineraryView(s.itinerary, s.target),
+  route: (s) => Object.assign(routeView(s), s.state, { query: s.state.query && new URLSearchParams(s.state.query) }),
+};
+/** Ansichten als Daten. Suchfelder und Auswahllisten werden nicht gemerkt, dort endet die Reihe. */
+function pack(views = []) {
+  const packed = views.map((v) => ({ tab: v.tab, ...(v.snapshot?.() ?? (v.tab ? {} : { type: null })) }));
+  const end = packed.findIndex((p) => p.type === null);
+  return end < 0 ? packed : packed.slice(0, end);
+}
+const unpack = (list) => list.map((s) => Object.assign(s.type ? VIEWS[s.type](s) : TABS[s.tab](), s.tab && { tab: s.tab }));
+function saveSession() {
+  const session = { open: pack(stack), route: pack(kept.route) };
+  try { save('session', session); } catch {
+    // Speicher voll: lieber ohne die Trefferlisten.
+    const slim = (list) => list.map((s) => (s.type === 'route' ? { ...s, state: { ...s.state, data: undefined } } : s));
+    try { save('session', { open: slim(session.open), route: slim(session.route) }); } catch { localStorage.removeItem('session'); }
+  }
+}
+addEventListener('pagehide', saveSession);
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveSession(); });
+
+try {
+  const session = loadOne('session');
+  if (session?.route?.length) kept.route = unpack(session.route);
+  if (session?.open.length) enter(unpack(session.open));
+  // Neu hier? Dann zuerst die Karte. Mit Monitor geht es dort los.
+  else if (!session && monitors().some((m) => m.items.length)) goTab('monitor');
+} catch (e) {
+  // Ein unlesbarer Stand darf den Start nie verhindern.
+  console.warn('Letzter Stand nicht lesbar', e);
+  localStorage.removeItem('session');
+  stack = []; delete kept.route; draw();
+}
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

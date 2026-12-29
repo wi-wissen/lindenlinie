@@ -1,7 +1,8 @@
-// Manueller Live-Test: Server auf :8080 starten, dann `node test/browser.mjs [Ausgabeordner] [light|dark]`.
+// Manueller Live-Test: Server auf :8080 starten, dann `node test/browser.mjs [Ausgabeordner] [light|dark] [1|2]`.
+// Teil 1 und 2 sind unabhängig und können gleichzeitig laufen. Ohne Angabe laufen beide.
 import { createRequire } from 'node:module';
 const { chromium } = createRequire(import.meta.url)('playwright');
-const [out = '.', scheme = 'light'] = process.argv.slice(2);
+const [out = '.', scheme = 'light', only] = process.argv.slice(2);
 const proxy = process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY, bypass: 'localhost,127.0.0.1' } : undefined;
 const browser = await chromium.launch({ proxy, args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader'] });
 const context = await browser.newContext({
@@ -14,7 +15,9 @@ const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
 const shot = async (name) => { await page.waitForTimeout(2500); await page.screenshot({ path: `${out}/${scheme}-${name}.png` }); };
+let part = '1';
 const step = async (name, fn) => {
+  if (only && only !== part) return;
   try { await fn(); console.log('ok  ', name); } catch (e) { console.log('FAIL', name, e.message.split('\n')[0]); process.exitCode = 1; }
 };
 await page.goto('http://localhost:8080', { waitUntil: 'networkidle', timeout: 45000 });
@@ -59,7 +62,7 @@ await step('Ort und Route als Favorit', async () => {
   if (await page.getAttribute('#fav', 'aria-label') !== 'Favorit entfernen') throw new Error('Stern nicht gesetzt');
 });
 await step('Zeit schnell ändern', async () => {
-  const planned = () => page.waitForResponse((r) => r.url().includes('/plan') && r.ok());
+  const planned = () => page.waitForResponse((r) => r.url().includes('v5/plan') && r.ok());
   const timeOf = (r) => new URL(r.url()).searchParams.get('time');
   let [r] = await Promise.all([planned(), page.click('text=in 10 min')]);
   if (Math.abs(Date.parse(timeOf(r)) - Date.now() - 600000) > 5000) throw new Error('falsche Zeit');
@@ -85,7 +88,7 @@ await step('Früher und Später', async () => {
 });
 await step('Vorgaben', async () => {
   for (const name of ['Weniger umsteigen', 'Weniger laufen', 'Rollstuhl-Wege']) {
-    const [r] = await Promise.all([page.waitForResponse((x) => x.url().includes('/plan')), page.click(`text=${name}`)]);
+    const [r] = await Promise.all([page.waitForResponse((x) => x.url().includes('v5/plan')), page.click(`text=${name}`)]);
     if (!r.ok()) throw new Error(`${name}: ${r.status()}`);
     await page.waitForSelector('#body .busy', { state: 'detached' });
   }
@@ -181,8 +184,44 @@ await step('Hell/Dunkel umschalten behält Ebenen', async () => {
   await page.click('#close'); await page.click('[data-tab=more]');
   await page.click(`#body .grid >> nth=0 >> text=${scheme === 'dark' ? 'Hell' : 'Dunkel'}`); await page.click('#close'); await shot('umgeschaltet');
 });
-console.log('Hinweis:', await page.locator('#notice').textContent() || '-');
-console.log('Fehler:', errors.length ? [...new Set(errors)].slice(0, 8) : 'keine');
+
+part = '2';
+await step('Route weiterverfolgen', async () => {
+  const title = () => page.locator('#title').innerText();
+  const tab = (t) => page.click(`[data-tab=${t}]`);
+  if (await page.locator('#close').isVisible()) await page.click('#close');
+  await page.evaluate(() => {
+    localStorage.clear();
+    localStorage.routes = JSON.stringify([{ from: { name: 'Augustusplatz', lat: 51.3388, lon: 12.3819 }, to: { name: 'Lindenauer Markt', lat: 51.3369, lon: 12.3337 } }]);
+  });
+  await page.reload({ waitUntil: 'networkidle' }); await tab('route'); await page.waitForTimeout(400);
+  if (await page.locator('#action').isVisible()) { await page.click('#action'); if (await page.locator('#body .trip').count()) throw new Error('Neue Route ist nicht leer'); }
+  await page.click('#body .row >> nth=0'); await page.waitForSelector('#body .trip'); const trips = await page.locator('#body .trip').count();
+  await page.locator('#body .trip').nth(1).click(); await page.waitForSelector('text=/Stand vor/'); const trip = await title();
+  await tab('monitor'); await page.waitForSelector('#title:text-is("Monitor")'); await tab('route'); await page.waitForTimeout(500);
+  if (await title() !== trip) throw new Error(`nach Tabwechsel: ${await title()}`);
+  await page.click('#close'); await page.waitForTimeout(400); await tab('route'); await page.waitForTimeout(500);
+  if (await title() !== trip) throw new Error(`nach Schließen: ${await title()}`);
+  let plans = 0; page.on('request', (r) => { if (r.url().includes('v5/plan')) plans += 1; });
+  await page.reload({ waitUntil: 'networkidle' });
+  if (await title() !== trip) throw new Error(`nach Neustart: ${await title()}`);
+  await shot('weiter');
+  await page.click('#back'); await page.waitForSelector('#body .trip');
+  if (await page.locator('#body .trip').count() !== trips || plans) throw new Error(`Liste neu gesucht (${plans})`);
+  await page.locator('#body .trip').first().click(); await page.waitForSelector('text=/Stand vor/'); await tab('route'); await page.waitForSelector('#title:text-is("Route")');
+  await page.click('text=Später'); await page.waitForFunction((n) => document.querySelectorAll('#body .trip').length > n, trips);
+  // Zwei Stunden später: Die alte Fahrt ist weg, die Liste wird neu gesucht.
+  await page.locator('#body .trip').first().click(); await page.waitForSelector('text=/Stand vor/');
+  await page.evaluate(() => dispatchEvent(new Event('pagehide')));
+  const old = await page.evaluate(() => { const s = JSON.parse(localStorage.session); for (const v of [...s.open, ...s.route]) { if (v.itinerary) v.itinerary.legs.at(-1).endTime = new Date(Date.now() - 7200000).toISOString(); if (v.state) v.state.plannedAt -= 7200000; } return JSON.stringify(s); });
+  await context.addInitScript((s) => { if (!sessionStorage.once) { sessionStorage.once = 1; localStorage.session = s; } }, old);
+  plans = 0; await page.reload({ waitUntil: 'networkidle' });
+  if (await title() !== 'Route' || !plans) throw new Error(`alte Fahrt: ${await title()}, ${plans} Suchen`);
+  await page.evaluate(() => { sessionStorage.removeItem('once'); });
+  await context.addInitScript(() => { if (localStorage.kaputt) { localStorage.removeItem('kaputt'); localStorage.session = '{"open":[{"type":"gibtsnicht"}]}'; } });
+  await page.evaluate(() => { sessionStorage.once = 1; localStorage.kaputt = 1; }); await page.reload({ waitUntil: 'networkidle' });
+  if (await page.locator('#sheet').isVisible()) throw new Error('kaputter Stand'); await tab('more');
+});
 await step('Langes Drücken auf dem Touchscreen', async () => {
   const c = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, colorScheme: scheme, serviceWorkers: 'block' });
   const p = await c.newPage(); await p.goto('http://localhost:8080', { waitUntil: 'networkidle' });
@@ -224,4 +263,6 @@ await step('Start ohne Netz', async () => {
   await c.setOffline(true); await p.goto('http://localhost:8080'); await p.waitForSelector('#tabs button', { timeout: 5000 });
   await p.click('[data-tab=favorites]'); await p.waitForSelector('text=Noch keine weiteren', { timeout: 5000 });
 });
+console.log('Hinweis:', await page.locator('#notice').textContent() || '-');
+console.log('Fehler:', errors.length ? [...new Set(errors)].slice(0, 8) : 'keine');
 await browser.close();
