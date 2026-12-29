@@ -21,7 +21,8 @@ export function toDeparture(entry, now = Date.now()) {
     platform: (p.description ?? '').replace(/^Steig\s*/i, ''),
     color: entry.routeColor || '',
     line: [entry.routeShortName, entry.displayName].find((n) => n && n !== '?') || { TRAM: 'Tram', BUS: 'Bus' }[entry.mode] || 'Zug',
-    headsign: entry.headsign || '',
+    headsign: (entry.headsign || '').replace(/\s+/g, ' '),
+    dir: entry.directionId ?? entry.headsign ?? '',
     planned,
     actual,
     inMin: Math.max(0, Math.round((actual - now) / 60000)),
@@ -89,17 +90,64 @@ export function distance(a, b) {
 export const walkMinutes = (meters) => Math.max(1, Math.round((meters * 1.3) / 80));
 
 /** Leipzig zuerst, darin Haltestellen vor Orten und Adressen; sonst Reihenfolge des Dienstes. */
-export function rankPlaces(results) {
+export function rankPlaces(results, leipzigFirst = true) {
   const city = (r) => r.areas?.find((a) => a.default)?.name ?? '';
   const inLeipzig = (r) => city(r) === 'Leipzig' || r.areas?.some((a) => a.name === 'Leipzig');
   const type = { STOP: 0, PLACE: 1, ADDRESS: 2 };
   return results
-    .map((r, index) => ({ r, index, key: (inLeipzig(r) ? 0 : 10) + (type[r.type] ?? 3) }))
+    .map((r, index) => ({ r, index, key: (!leipzigFirst || inLeipzig(r) ? 0 : 10) + (type[r.type] ?? 3) }))
     .sort((a, b) => a.key - b.key || a.index - b.index)
     .map(({ r }) => ({
       kind: r.type, name: r.name, area: city(r), lat: r.lat, lon: r.lon,
       ...(r.type === 'STOP' ? { stopId: r.id } : {}),
     }));
+}
+
+const plain = (s) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss');
+const REGION_METERS = 30000;
+
+/**
+ * Suchtreffer ohne Doppelte. Standard ist die Region um `center`;
+ * deutschlandweit wird es auf Wunsch oder wenn es in der Region nichts gibt.
+ */
+export function searchHits(results, text, center, wide = false) {
+  const words = plain(text).split(/[\s,]+/).filter(Boolean);
+  const fits = (p) => words.every((w) => plain(`${p.name} ${p.area}`).includes(w));
+  const base = (p) => plain(p.name).replace(/^leipzig,? /, '');
+  const near = rankPlaces(results).filter((p) => distance(center, p) < REGION_METERS);
+  const everywhere = wide || !near.length;
+  const pool = everywhere ? rankPlaces(results, false) : near;
+  const kept = [];
+  for (const p of [...pool.filter(fits), ...pool.filter((q) => !fits(q))]) {
+    const twin = kept.some((k) => base(k) === base(p) && (k.kind === p.kind || k.kind === 'STOP') && distance(k, p) < 400);
+    if (!twin) kept.push(p);
+  }
+  return { hits: kept.slice(0, 15), wide: everywhere };
+}
+
+/** Alle Linien einer Haltestelle, getrennt nach Richtung. */
+export function lineDirections(departures) {
+  const found = new Map();
+  for (const d of departures) {
+    const key = `${d.line}|${d.dir}`;
+    const entry = found.get(key) ?? { line: d.line, dir: d.dir, color: d.color, heads: [] };
+    if (d.headsign && !entry.heads.includes(d.headsign)) entry.heads.push(d.headsign);
+    found.set(key, entry);
+  }
+  return [...found.values()].sort((a, b) => a.line.localeCompare(b.line, 'de', { numeric: true }) || String(a.dir).localeCompare(String(b.dir)));
+}
+
+/** Gemeinsame Tafel aus mehreren Haltestellen. byStop: stopId → Abfahrten. */
+export function monitorDepartures(items, byStop) {
+  const rows = new Map();
+  for (const item of items) {
+    for (const d of byStop.get(item.stop.stopId) ?? []) {
+      if (d.line !== item.line || d.dir !== item.dir) continue;
+      const key = `${item.stop.stopId}|${d.tripId}`;
+      if (!rows.has(key)) rows.set(key, { ...d, stop: item.stop });
+    }
+  }
+  return [...rows.values()].sort((a, b) => a.actual - b.actual);
 }
 
 /** Neueste zuerst, ohne Doppelte, begrenzt. */

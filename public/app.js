@@ -1,6 +1,6 @@
 import {
   groupStops, toDeparture, feedUrls, stationFeatures, vehicleFeatures,
-  decodePolyline, distance, walkMinutes, rankPlaces, remember, applyTrip, brokenTransfer,
+  decodePolyline, distance, walkMinutes, searchHits, lineDirections, monitorDepartures, remember, applyTrip, brokenTransfer,
   activeRoadworks, nearestFirst, collectAlerts,
   berlinParts, berlinToMs, stepFive, planAttempts, dueReminders, toIcs,
 } from './lib.js';
@@ -11,6 +11,7 @@ const PROVIDERS = {
   nextbike: { url: 'https://gbfs.nextbike.net/maps/gbfs/v2/nextbike_le/gbfs.json', color: '#0d9488', label: 'nextbike', what: 'Leihrad' },
   dott: { url: 'https://gbfs.api.ridedott.com/public/v2/leipzig/gbfs.json', color: '#ea580c', label: 'Dott', what: 'E-Scooter' },
 };
+const REPO = 'github.com/wi-wissen/lindenlinie';
 const LVB_NEWS = 'https://www.l.de/baustellen';
 const CENTER = { lat: 51.3397, lon: 12.3805 };
 const $ = (id) => document.getElementById(id);
@@ -86,6 +87,7 @@ function times(planned, actual, realTime) {
 // ---------- Blatt mit Verlauf, damit die Zurück-Taste funktioniert ----------
 // Eine Ansicht ist { title, place?, render(), fetch?(), every?, full? }.
 let stack = [];
+history.replaceState({ depth: 0 }, ''); // nach dem Neuladen steht hier sonst noch die alte Tiefe
 let timer;
 const current = () => stack.at(-1);
 
@@ -97,6 +99,7 @@ function draw() {
   if (!view) return showRoute();
   $('title').textContent = view.title;
   $('sheet').classList.toggle('full', !!view.full);
+  $('grow').hidden = !!view.full; // hier gibt es auf der Karte nichts zu sehen
   $('back').hidden = stack.length < 2;
   paintStar();
   showRoute(view.legs ?? (view.leg && [view.leg]));
@@ -211,34 +214,161 @@ function locate() {
 }
 
 // ---------- Abfahrtstafel und Linienverlauf ----------
+function departureRow(d, where = '') {
+  const min = Math.round((d.actual - Date.now()) / 60000);
+  return row(badge(d.line, d.color), d.headsign,
+    [...(d.cancelled ? ['fällt aus'] : times(d.planned, d.actual, d.realTime)), where && ` · ${where}`, d.platform ? ` · Steig ${d.platform}` : ''],
+    el('span', { className: d.cancelled || d.delayMin > 1 ? 'late' : d.realTime ? 'live' : 'mute' },
+      d.cancelled ? '–' : min < 1 ? 'jetzt' : `${min} min`),
+    () => open(tripView(d)), d.cancelled ? 'cancelled' : '');
+}
+const noLive = (data) => data?.length > 0 && !data.some((t) => t.realTime)
+  && el('p', { className: 'alert' }, icon('alert-triangle'), 'Zurzeit kommen hier keine Live-Zeiten an. Du siehst den Fahrplan, Verspätungen fehlen.');
+const stopTimes = async (stopId, n) => (await getJson(`${API}v1/stoptimes?stopId=${encodeURIComponent(stopId)}&n=${n}&radius=150`)).stopTimes;
+
 function stopView(stop) {
   const view = {
     title: short(stop.name), place: { ...stop, kind: 'STOP' }, every: 20000, filter: null,
     async fetch() {
-      this.data = (await getJson(`${API}v1/stoptimes?stopId=${encodeURIComponent(stop.stopId)}&n=30&radius=150`)).stopTimes;
+      this.data = await stopTimes(stop.stopId, 30);
     },
     render() {
       const all = (this.data ?? []).map((t) => toDeparture(t));
-      const lines = [...new Set(all.map((d) => d.line))].sort((a, b) => a.localeCompare(b, 'de', { numeric: true }));
-      const chips = el('div', { className: 'chips' },
+      const lines = [...new Map(lineDirections(all).map((l) => [l.line, l])).values()];
+      const actions = el('div', { className: 'grid' },
         button('Route hierhin', () => open(routeView({ to: this.place }))),
-        ...lines.map((l) => button(l, () => { this.filter = this.filter === l ? null : l; redraw(this); }, this.filter === l ? 'on' : '')));
-      const rows = all.filter((d) => !this.filter || d.line === this.filter).map((d) => {
-        const min = Math.round((d.actual - Date.now()) / 60000);
-        return row(badge(d.line, d.color), d.headsign,
-          [...(d.cancelled ? ['fällt aus'] : times(d.planned, d.actual, d.realTime)), d.platform ? ` · Steig ${d.platform}` : ''],
-          el('span', { className: d.cancelled || d.delayMin > 1 ? 'late' : d.realTime ? 'live' : 'mute' },
-            d.cancelled ? '–' : min < 1 ? 'jetzt' : `${min} min`),
-          () => open(tripView(d)), d.cancelled ? 'cancelled' : '');
-      });
+        button('Route von hier', () => open(routeView({ from: this.place }))),
+        button('In den Monitor', () => open(linesView(this.place))));
+      const filters = el('div', { className: 'lines' }, ...lines.map((l) => {
+        const b = button(badge(l.line, l.color), () => { this.filter = this.filter === l.line ? null : l.line; redraw(this); },
+          this.filter === l.line ? 'on' : this.filter ? 'off' : '');
+        b.ariaLabel = `Nur Linie ${l.line}`; b.ariaPressed = String(this.filter === l.line);
+        return b;
+      }));
+      const rows = all.filter((d) => !this.filter || d.line === this.filter).map((d) => departureRow(d));
       const works = nearestFirst(roadworks.items, stop, 300);
-      return [chips, ...alertBoxes(this.data), status(this),
+      return [actions, filters, ...alertBoxes(this.data), noLive(this.data), status(this),
         works.length > 0 && row(icon('barrier-block'), works.length === 1 ? '1 Baustelle im Umkreis' : `${works.length} Baustellen im Umkreis`, 'bis 300 m um die Haltestelle', '',
           () => open(roadworksView(stop, `Rund um ${short(stop.name)}`, 300))),
         ...rows, this.data && !rows.length && el('p', {}, 'Keine Abfahrten gefunden.')];
     },
   };
   return view;
+}
+
+// ---------- Abfahrtsmonitore: eigene Auswahl aus Haltestelle, Linie und Richtung ----------
+// Gespeichert als [{ id, name, items: [{ stop, line, dir, color, heads }] }].
+const monitors = () => load('monitors');
+const itemKey = (i) => `${i.stop.stopId}|${i.line}|${i.dir}`;
+function changeMonitor(id, change) {
+  save('monitors', monitors().map((m) => (m.id === id ? change(m) : m)));
+}
+function newMonitor() {
+  const taken = monitors().map((m) => m.name);
+  let n = 1;
+  while (taken.includes(`Monitor ${n}`)) n += 1;
+  const monitor = { id: crypto.randomUUID(), name: `Monitor ${n}`, items: [] };
+  save('monitors', [...monitors(), monitor]);
+  save('monitor', { id: monitor.id });
+  return monitor;
+}
+const chosenMonitor = () => monitors().find((m) => m.id === loadOne('monitor')?.id) ?? monitors()[0];
+
+function monitorView() {
+  const addStop = () => open(searchView((p) => open(linesView(p)), 'Haltestelle'));
+  return {
+    title: 'Monitor', full: true, every: 30000,
+    async fetch() {
+      const m = chosenMonitor();
+      const ids = [...new Set((m?.items ?? []).map((i) => i.stop.stopId))];
+      const lists = await Promise.all(ids.map((id) => stopTimes(id, 80)));
+      this.data = lists.flat();
+      this.byStop = new Map(ids.map((id, k) => [id, lists[k].map((t) => toDeparture(t))]));
+      // Während des Ladens wurde ein anderer Monitor gewählt.
+      if (chosenMonitor()?.id !== m?.id) setTimeout(refresh);
+    },
+    render() {
+      const m = chosenMonitor();
+      if (!m) {
+        return [el('p', {}, 'Stell dir deine eigene Abfahrtstafel zusammen: Wähle eine Haltestelle und tippe die Linien an, die dich interessieren, jeweils mit Richtung.'),
+          el('p', { className: 'mute' }, 'Danach öffnet die App immer mit deinem Monitor. Du kannst mehrere anlegen, zum Beispiel für Arbeit und Heimweg.'),
+          button([icon('plus'), 'Haltestelle wählen'], addStop, 'wide primary')];
+      }
+      const choice = el('div', { className: 'chips' }, ...monitors().map((other) => button(other.name, () => {
+        save('monitor', { id: other.id }); this.fetched = 0; redraw(this); refresh();
+      }, other.id === m.id ? 'on' : '')));
+      const ready = m.items.every((i) => this.byStop?.has(i.stop.stopId));
+      const rows = ready ? monitorDepartures(m.items, this.byStop).filter((d) => d.actual > Date.now() - 60000) : [];
+      const quiet = ready ? m.items.filter((i) => !rows.some((d) => itemKey(d) === itemKey(i))) : [];
+      return [monitors().length > 1 && choice,
+        m.items.length > 0 && status(this), ...(ready ? alertBoxes(this.data) : []), ready && noLive(this.data),
+        !m.items.length && el('p', {}, 'Dieser Monitor ist noch leer.'),
+        ...rows.slice(0, 30).map((d) => departureRow(d, short(d.stop.name))),
+        ...quiet.map((i) => row(badge(i.line, i.color), i.heads.join(' / '), `${short(i.stop.name)} · keine Abfahrt in nächster Zeit`, '', () => open(stopView(i.stop)))),
+        button([icon('plus'), 'Haltestelle oder Linie hinzufügen'], addStop, 'wide'),
+        el('div', { className: 'grid' },
+          button([icon('pencil'), ' Bearbeiten'], () => open(monitorEditView(m.id))),
+          button([icon('plus'), ' Neuer Monitor'], () => { newMonitor(); this.fetched = 0; redraw(this); addStop(); }))];
+    },
+  };
+}
+
+function monitorEditView(id) {
+  return {
+    title: 'Monitor bearbeiten', full: true,
+    render() {
+      const m = monitors().find((x) => x.id === id);
+      if (!m) return [];
+      const name = el('input', { className: 'field', value: m.name, ariaLabel: 'Name', maxLength: 30, enterKeyHint: 'done' });
+      name.onchange = () => changeMonitor(id, (x) => ({ ...x, name: name.value.trim() || x.name }));
+      return [el('h2', {}, 'Name'), name, el('h2', {}, 'Linien'),
+        !m.items.length && el('p', {}, 'Noch keine.'),
+        ...m.items.map((i) => {
+          const remove = button(icon('x'), () => { changeMonitor(id, (x) => ({ ...x, items: x.items.filter((o) => itemKey(o) !== itemKey(i)) })); redraw(this); }, '');
+          remove.ariaLabel = `Linie ${i.line} entfernen`;
+          return el('div', { className: 'pair' }, row(badge(i.line, i.color), i.heads.join(' / '), short(i.stop.name), '', () => open(linesView(i.stop))), remove);
+        }),
+        button('Monitor löschen', () => {
+          if (!confirm(`"${m.name}" löschen?`)) return;
+          save('monitors', monitors().filter((x) => x.id !== id)); history.back();
+        }, 'wide')];
+    },
+  };
+}
+
+/** Linien und Richtungen einer Haltestelle an- und abwählen. */
+function linesView(stop) {
+  const { name, stopId, lat, lon } = stop;
+  return {
+    title: short(name), full: true, every: 3600000,
+    async fetch() { this.lines = lineDirections((await stopTimes(stopId, 150)).map((t) => toDeparture(t))); },
+    render() {
+      const target = chosenMonitor();
+      const toggle = (l) => {
+        const item = { ...l, stop: { name, stopId, lat, lon } };
+        const m = chosenMonitor() ?? newMonitor();
+        const has = m.items.some((i) => itemKey(i) === itemKey(item));
+        changeMonitor(m.id, (x) => ({ ...x, items: has ? x.items.filter((i) => itemKey(i) !== itemKey(item)) : [...x.items, item] }));
+        redraw(this);
+      };
+      const done = button('Fertig', () => goTab('monitor'), 'wide primary');
+      return [
+        el('p', {}, 'Welche Linien interessieren dich hier? Tippe die passenden Richtungen an.'),
+        monitors().length > 0 && el('div', { className: 'chips' },
+          ...monitors().map((m) => button(m.name, () => { save('monitor', { id: m.id }); redraw(this); }, m.id === target.id ? 'on' : '')),
+          button('+ Neu', () => { newMonitor(); redraw(this); })),
+        !this.lines && status(this),
+        ...(this.lines ?? []).map((l) => {
+          const on = !!target?.items.some((i) => itemKey(i) === `${stopId}|${l.line}|${l.dir}`);
+          const r = row(badge(l.line, l.color), l.heads.join(' / '), '', on ? icon('check') : icon('plus'), () => toggle(l), on ? 'live' : '');
+          r.ariaPressed = String(on);
+          return r;
+        }),
+        this.lines && el('p', { className: 'mute' }, 'Hier stehen nur Linien, die demnächst fahren. Nachtbusse findest du abends.'),
+        this.lines && done,
+      ];
+    },
+  };
 }
 
 function tripView(departure) {
@@ -273,12 +403,13 @@ function tripView(departure) {
 
 // ---------- Suche mit Verlauf ----------
 function searchView(onPick, title = 'Suche') {
+  const stopsOnly = title === 'Haltestelle';
   const view = {
-    title, full: true, results: null,
+    title, full: true, results: null, wide: false,
     render() {
       if (!this.input) {
         this.input = el('input', { type: 'search', className: 'field', placeholder: 'Haltestelle, Adresse, Ort …', autocomplete: 'off', enterKeyHint: 'search' });
-        this.list = el('div');
+        this.list = el('div'); this.area = el('div', { className: 'seg' });
         this.input.oninput = () => {
           clearTimeout(this.debounce);
           this.debounce = setTimeout(() => this.search(), 300);
@@ -286,28 +417,37 @@ function searchView(onPick, title = 'Suche') {
         setTimeout(() => this.input.focus());
       }
       this.fill();
-      return [this.input, this.list];
+      return [this.input, this.area, this.list];
     },
     async search() {
       const text = this.input.value.trim();
       this.abort?.abort();
       if (text.length < 2) { this.results = null; return this.fill(); }
       this.abort = new AbortController();
-      const near = position ?? CENTER;
+      // Wer gerade nicht in der Region ist, sucht trotzdem in Leipzig.
+      const near = position && (this.wide || distance(position, CENTER) < 30000) ? position : CENTER;
       try {
-        const q = new URLSearchParams({ text, language: 'de', place: `${near.lat},${near.lon}`, placeBias: '5' });
-        this.results = rankPlaces(await getJson(`${API}v1/geocode?${q}`, this.abort.signal));
+        const q = new URLSearchParams({ text, language: 'de', place: `${near.lat},${near.lon}`, placeBias: this.wide ? '1' : '5', numResults: '20' });
+        // Haltestellen extra abfragen: Sonst verdrängen gleichnamige Orte sie ganz.
+        const { signal } = this.abort;
+        const lists = await Promise.all([getJson(`${API}v1/geocode?${q}&type=STOP`, signal), stopsOnly ? [] : getJson(`${API}v1/geocode?${q}`, signal)]);
+        const found = searchHits(lists.flat(), text, CENTER, this.wide);
+        this.results = found.hits; this.widened = found.wide && !this.wide;
         this.fill();
       } catch (e) {
         if (e.name !== 'AbortError') this.list.replaceChildren(el('p', { className: 'late' }, `Suche nicht möglich (${e.message}).`));
       }
     },
     fill() {
-      const item = (p, lead) => row(icon(lead ?? (p.kind === 'STOP' ? 'bus-stop' : p.kind === 'ADDRESS' ? 'home' : 'map-pin')), p.name,
+      const range = (wide, text) => button(text, () => { this.wide = wide; this.fill(); this.search(); }, this.wide === wide ? 'on' : '');
+      this.area.replaceChildren(range(false, 'Region Leipzig'), range(true, 'Deutschlandweit'));
+      const item = (p, lead) => row(icon(lead ?? (p.kind === 'STOP' ? 'bus-stop' : p.kind === 'ADDRESS' ? 'home' : 'map-pin')), p.area === 'Leipzig' ? short(p.name) : p.name,
         [p.kind === 'STOP' ? 'Haltestelle' : p.kind === 'ADDRESS' ? 'Adresse' : p.kind === 'HERE' ? '' : 'Ort', p.area ? ` · ${p.area}` : ''],
         position ? walkText(distance(position, p)) : '', () => { if (p.kind !== 'HERE') rememberPlace(p); onPick(p); });
-      if (this.results) return this.list.replaceChildren(...(this.results.length ? this.results.map((p) => item(p)) : [el('p', {}, 'Nichts gefunden.')]));
-      const past = load('history');
+      if (this.results) return this.list.replaceChildren(...[
+        this.widened && this.results.length > 0 && el('p', { className: 'mute' }, 'In der Region gibt es nichts Passendes. Treffer aus ganz Deutschland:'),
+        ...this.results.map((p) => item(p)), !this.results.length && el('p', {}, 'Nichts gefunden.')].filter(Boolean));
+      const past = load('history').filter((p) => !stopsOnly || p.stopId);
       this.list.replaceChildren(...[
         ['Start', 'Ziel'].includes(title) && row(icon('current-location'), 'Mein Standort', '', '', async () => {
           try { onPick({ ...(await locate()), name: 'Mein Standort', kind: 'HERE' }); } catch (e) { report('geo', e.message); }
@@ -343,7 +483,7 @@ function pickPlace(place) {
 
 // ---------- Route ----------
 function routeView({ from, to } = {}) {
-  const QUICK = [[0, 'Jetzt'], [10, 'in 10 min'], [20, 'in 20 min'], [30, 'in 30 min'], [60, 'in 1 Std']];
+  const QUICK = [[0, 'Jetzt'], [10, 'in 10 min'], [20, 'in 20 min'], [60, 'in 1 Std']];
   const view = {
     title: 'Route', full: true, from: from ?? { name: 'Mein Standort', kind: 'HERE' }, to,
     options: loadOne('options') ?? {},
@@ -410,8 +550,8 @@ function routeView({ from, to } = {}) {
 
     render() {
       if (!this.results) {
-        this.optionRow = el('div', { className: 'chips' });
-        this.places = el('div'); this.quickRow = el('div', { className: 'chips' }); this.modeRow = el('div', { className: 'seg' }); this.results = el('div');
+        this.optionRow = el('div', { className: 'grid' });
+        this.places = el('div'); this.quickRow = el('div', { className: 'grid' }); this.modeRow = el('div', { className: 'seg' }); this.results = el('div');
         this.day = el('select', { ariaLabel: 'Tag' });
         // Eigene Auswahl statt <input type=time>: Das zeigt je nach Gerätesprache AM/PM.
         this.hour = el('select', { ariaLabel: 'Stunde' }); this.minute = el('select', { ariaLabel: 'Minute' });
@@ -477,24 +617,36 @@ function routeView({ from, to } = {}) {
       const today = berlinParts(Date.now()).day;
       const dayOf = (t) => { const d = berlinParts(Date.parse(t)).day; return d === today ? '' : `${germanDate(d).slice(0, 6)} · `; };
       const page = (earlier, text) => this.data?.itineraries.length > 0 && (earlier ? this.data.previousPageCursor : this.data.nextPageCursor)
-        && button(this.loadingMore ? 'Lade …' : text, () => { if (!this.loadingMore) this.more(earlier); });
+        && button([icon(earlier ? 'chevron-up' : 'chevron-down'), this.loadingMore ? 'Lade …' : text], () => { if (!this.loadingMore) this.more(earlier); }, 'wide');
       const options = [...(this.data?.direct ?? []).map((i) => ({ ...i, only: i.legs.some((l) => l.mode === 'BIKE') ? 'bike' : 'walk' })), ...(this.data?.itineraries ?? [])];
+      const inMinutes = (seconds) => Math.round(seconds / 60);
+      const show = (i) => () => open(itineraryView(i, this.to));
+      const alone = (i) => button([icon(i.only), el('span', {}, el('strong', {}, `${inMinutes(i.duration)} min`),
+        el('small', {}, { walk: 'Zu Fuß', bike: 'Mit dem Rad' }[i.only]))], show(i), '');
       const line = (i) => {
-        const rides = i.legs.filter((l) => l.tripId);
+        const first = i.legs.find((l) => l.tripId);
         const walk = i.legs.filter((l) => l.mode === 'WALK').reduce((sum, l) => sum + l.duration, 0);
-        const lead = el('span', {}, ...(i.only ? [icon(i.only)] : rides.map((l) => badge(l.routeShortName ?? l.mode, l.routeColor ?? ''))));
-        return row(lead, `${clock(i.startTime)} – ${clock(i.endTime)}`,
-          i.only ? { walk: 'Zu Fuß', bike: 'Mit dem Rad' }[i.only]
-            : `${dayOf(i.startTime)}${i.transfers === 0 ? 'direkt' : i.transfers === 1 ? '1 Umstieg' : `${i.transfers} Umstiege`} · ${Math.round(walk / 60)} min Fußweg`,
-          `${Math.round(i.duration / 60)} min`, () => open(itineraryView(i, this.to)));
+        const chain = i.legs.filter((l) => l.tripId || l.duration >= 60).flatMap((l, k) => [k > 0 && '›',
+          ...(l.tripId ? [badge(l.routeShortName ?? l.mode, l.routeColor ?? '')] : [icon('walk'), `${inMinutes(l.duration)} min`])]);
+        const wait = Math.round((Date.parse(i.startTime) - Date.now()) / 60000);
+        return button([
+          el('span', { className: 'head' }, el('span', {}, `${clock(i.startTime)} – ${clock(i.endTime)}`), el('span', {}, `${inMinutes(i.duration)} min`)),
+          el('span', { className: 'chain' }, ...chain),
+          el('small', {}, dayOf(i.startTime), wait >= 0 && wait < 60 ? `${wait < 1 ? 'jetzt los' : `los in ${wait} min`} · ` : '',
+            first ? `ab ${short(first.from.name)} · ` : '',
+            `${i.transfers === 0 ? 'direkt' : i.transfers === 1 ? '1 Umstieg' : `${i.transfers} Umstiege`} · ${inMinutes(walk)} min Fußweg`),
+        ], show(i), 'trip');
       };
+      const solo = options.filter((i) => i.only && !(this.options.wheelchair && i.only === 'bike'));
       this.results.replaceChildren(...[
         this.loading && el('p', { className: 'mute' }, 'Suche Verbindungen …'),
         this.error && el('p', { className: 'late' }, `Route nicht möglich (${this.error}). `, button('Erneut', () => this.plan())),
         this.data && !this.data.itineraries.length && el('p', {}, 'Keine Verbindung mit Bahn oder Bus gefunden.'),
         this.data && this.relaxed && el('p', { className: 'mute' }, 'Mit deinen Vorgaben gibt es nichts, deshalb siehst du alle Verbindungen.'),
         this.data && this.options.wheelchair && el('p', { className: 'mute' }, 'Nur die Fußwege sind für Rollstühle berechnet. Ob Fahrzeug und Haltestelle barrierefrei sind, steht nicht verlässlich in den Daten.'),
-        ...options.filter((i) => i.only && !(this.options.wheelchair && i.only === 'bike')).map((i) => line(i)),
+        solo.length > 0 && el('h2', {}, 'Ohne Bahn und Bus'),
+        solo.length > 0 && el('div', { className: 'alone' }, ...solo.map(alone)),
+        this.data?.itineraries.length > 0 && el('h2', {}, 'Mit Bahn und Bus'),
         page(true, 'Früher'),
         ...options.filter((i) => !i.only).map((i) => line(i)),
         page(false, 'Später'),
@@ -544,7 +696,7 @@ function itineraryView(itinerary, target) {
         setTimeout(() => URL.revokeObjectURL(url), 10000);
       };
       return [
-        el('div', { className: 'actions' },
+        el('div', { className: 'grid' },
           button([icon('bell'), tracked?.view === this ? ' Aus' : ' Erinnern'], () => { if (tracked?.view === this) stopTracking(); else startTracking(this, goal); redraw(this); }),
           button([icon('share'), ' Teilen'], share), button([icon('calendar-plus'), ' Kalender'], calendar)),
         ...alertBoxes(legs), status(this),
@@ -628,7 +780,8 @@ function nearbyView() {
     title: 'In der Nähe', every: 30000,
     async fetch() {
       const here = await locate();
-      focusMap([here.lon, here.lat], 16);
+      if (!this.focused) focusMap([here.lon, here.lat], 16); // nur beim Öffnen, sonst springt die Karte
+      this.focused = true;
       const d = 0.006;
       const platforms = await getJson(`${API}v1/map/stops?min=${here.lat - d},${here.lon - d * 1.6}&max=${here.lat + d},${here.lon + d * 1.6}`);
       this.stops = groupStops(platforms).map((s) => ({ ...s, meters: distance(here, s) })).sort((a, b) => a.meters - b.meters).slice(0, 8);
@@ -648,7 +801,7 @@ function nearbyView() {
   };
 }
 const favoritesView = () => ({
-  title: 'Favoriten',
+  title: 'Favoriten', full: true,
   render() {
     const list = load('favorites');
     const routes = load('favoriteRoutes');
@@ -670,14 +823,17 @@ const favoritesView = () => ({
   },
 });
 const moreView = () => ({
-  title: 'Mehr',
+  title: 'Mehr', full: true,
   render() {
     const theme = localStorage.getItem('theme') ?? 'auto';
-    const choose = (value, text) => button(text, () => { localStorage.setItem('theme', value); themeChanged(); redraw(current()); }, theme === value ? 'on' : '');
+    const mapTheme = localStorage.getItem('mapTheme') ?? 'auto';
+    const chooser = (key, now) => (value, text) => button(text, () => { localStorage.setItem(key, value); themeChanged(); redraw(current()); }, now === value ? 'on' : '');
+    const choose = chooser('theme', theme);
+    const chooseMap = chooser('mapTheme', mapTheme);
     const link = (href, text) => el('a', { href, target: '_blank', rel: 'noopener', className: 'btn' }, text);
-    const owner = location.hostname.endsWith('.github.io') && location.hostname.split('.')[0];
     return [
-      el('h2', {}, 'Darstellung'), el('div', { className: 'chips' }, choose('auto', 'Automatisch'), choose('light', 'Hell'), choose('dark', 'Dunkel')),
+      el('h2', {}, 'Oberfläche'), el('div', { className: 'grid' }, choose('auto', 'Wie das Gerät'), choose('light', 'Hell'), choose('dark', 'Dunkel')),
+      el('h2', {}, 'Karte'), el('div', { className: 'grid' }, chooseMap('auto', 'Wie Oberfläche'), chooseMap('light', 'Immer hell'), chooseMap('dark', 'Immer dunkel')),
       el('h2', {}, 'Verkehrslage'), row(icon('barrier-block'), 'Baustellen und Sperrungen', `${roadworks.items.length} aktuell in Leipzig`, '', () => open(roadworksView(position ?? CENTER))),
       el('h2', {}, 'Netzplan'), link(NETWORK_MAP, 'LVB-Liniennetzplan öffnen'),
       el('h2', {}, 'Meine Daten'), el('p', { className: 'mute' }, 'Favoriten und Verlauf bleiben auf diesem Gerät. Suchen und Routen gehen an Transitous.'),
@@ -689,8 +845,8 @@ const moreView = () => ({
       el('p', {}, 'Baustellen: Stadt Leipzig, Verkehrsraumeinschränkungen, gefiltert, ', el('a', { href: 'https://www.govdata.de/dl-de/by-2-0', target: '_blank', rel: 'noopener' }, 'Datenlizenz Deutschland Namensnennung 2.0'), '.'),
       link('https://opendata.leipzig.de/dataset/verkehrsraumeinschrankungen-punkte-stadt-leipzig', 'Baustellen-Datensatz'),
       link('https://transitous.org/sources/', 'Datenquellen'),
-      owner ? link(`https://github.com/${owner}/${location.pathname.split('/')[1]}/issues`, 'Kontakt und Fehler melden')
-        : el('p', {}, 'Kontakt: wird vor der Veröffentlichung ergänzt.'),
+      el('h2', {}, 'Quelltext und Kontakt'),
+      el('p', {}, 'Fehler und Wünsche gern dort unter „Issues“: ', el('a', { href: `https://${REPO}`, target: '_blank', rel: 'noopener' }, REPO)),
     ];
   },
 });
@@ -708,7 +864,12 @@ function rentalView(key, props) {
 }
 
 // ---------- Karte ----------
-const styleUrl = () => `https://tiles.openfreemap.org/styles/${document.documentElement.dataset.theme === 'dark' ? 'dark' : 'liberty'}`;
+const mapIsDark = () => {
+  const choice = localStorage.getItem('mapTheme') ?? 'auto';
+  return choice === 'auto' ? document.documentElement.dataset.theme === 'dark' : choice === 'dark';
+};
+const styleUrl = () => `https://tiles.openfreemap.org/styles/${mapIsDark() ? 'dark' : 'liberty'}`;
+let shownStyle = styleUrl();
 const features = {};
 let stopFeatures = [];
 let routeFeatures = [];
@@ -720,6 +881,16 @@ const marker = new maplibregl.Marker({ color: '#dc2626' });
 geolocate = new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true });
 geolocate.on('geolocate', (p) => { position = { lat: p.coords.latitude, lon: p.coords.longitude }; report('geo'); });
 geolocate.on('error', () => report('geo', 'Standort nicht verfügbar'));
+// Der Punkt folgt jeder Messung, der Kartenausschnitt erst ab 100 m. Sonst wackelt die Karte beim Orten.
+let cameraAt = null;
+geolocate._updateCamera = (p) => { // interne Methode der mitgelieferten MapLibre-Version
+  const here = { lat: p.coords.latitude, lon: p.coords.longitude };
+  if (cameraAt && distance(cameraAt, here) < 100) return;
+  cameraAt = here;
+  map.easeTo({ center: [here.lon, here.lat], zoom: Math.max(map.getZoom(), 15), offset: [0, $('sheet').hidden ? 0 : -innerHeight * 0.22] }, { geolocateSource: true });
+};
+// Karte selbst verschoben: Der nächste Tipp auf den Knopf holt sie wieder zurück.
+geolocate.on('trackuserlocationend', () => { cameraAt = null; });
 map.addControl(geolocate, 'bottom-right');
 
 /** Zeigt einen Punkt im freien Kartenteil oberhalb des Infoblatts. */
@@ -728,6 +899,10 @@ const focusMap = (center, zoom) => map.easeTo({ center, zoom, offset: [0, -inner
 /** Quellen und Ebenen. Läuft nach jedem Stilwechsel erneut. */
 function addLayers() {
   if (map.getSource('route')) return;
+  // Unsere Haltestellen ersetzen die der Grundkarte, sonst stehen zwei leicht versetzt nebeneinander.
+  for (const { id, filter, 'source-layer': layer } of map.getStyle().layers) {
+    if (layer === 'poi') map.setFilter(id, ['all', filter ?? true, ['!', ['in', ['get', 'class'], ['literal', ['bus', 'rail', 'railway']]]]]);
+  }
   const source = (id, data) => map.addSource(id, { type: 'geojson', data: collection(data) });
   source('route', routeFeatures);
   map.addLayer({ id: 'route-edge', type: 'line', source: 'route', filter: ['!', ['get', 'walk']],
@@ -756,6 +931,9 @@ function addLayers() {
   map.addLayer({ id: 'stops', type: 'circle', source: 'stops', paint: {
     'circle-color': '#0b3b8c', 'circle-radius': 9, 'circle-stroke-color': '#ffd21f', 'circle-stroke-width': 3,
   } });
+  map.addLayer({ id: 'stops-count', type: 'symbol', source: 'stops', minzoom: 15, layout: {
+    'text-field': ['get', 'label'], 'text-size': 12, 'text-font': ['Noto Sans Regular'], 'text-offset': [0, 1.2], 'text-anchor': 'top', 'text-max-width': 9 },
+  paint: { 'text-color': mapIsDark() ? '#fff' : '#0b3b8c', 'text-halo-color': mapIsDark() ? '#000' : '#fff', 'text-halo-width': 1.5 } });
   document.querySelectorAll('#layers input').forEach(applyLayer);
 }
 function applyLayer(box) {
@@ -778,7 +956,9 @@ function showRoute(legs) {
 }
 function themeChanged() {
   window.applyTheme();
-  map.setStyle(styleUrl(), { diff: false });
+  if (shownStyle === styleUrl()) return;
+  shownStyle = styleUrl();
+  map.setStyle(shownStyle, { diff: false });
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', themeChanged);
 map.on('style.load', addLayers);
@@ -790,7 +970,7 @@ async function loadStops() {
   try {
     const platforms = map.getZoom() < 13 ? [] : await getJson(`${API}v1/map/stops?min=${b.getSouth()},${b.getWest()}&max=${b.getNorth()},${b.getEast()}`);
     if (id !== stopRequest) return;
-    stopFeatures = groupStops(platforms).map((s) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [s.lon, s.lat] }, properties: s }));
+    stopFeatures = groupStops(platforms).map((s) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [s.lon, s.lat] }, properties: { ...s, label: short(s.name) } }));
     map.getSource('stops')?.setData(collection(stopFeatures));
     report('stops');
   } catch (e) { report('stops', `Haltestellen nicht abrufbar (${e.message})`); }
@@ -815,7 +995,7 @@ for (const name of [...Object.keys(PROVIDERS), 'roadworks', 'stops']) {
     const above = name === 'stops' ? [] : name === 'roadworks' ? ['stops'] : ['stops', 'roadworks'];
     if (above.length && map.queryRenderedFeatures(e.point, { layers: above }).length) return;
     const props = e.features[0].properties;
-    open(name === 'stops' ? stopView(props) : name === 'roadworks' ? roadworkView(roadworks.items[props.index]) : rentalView(name, props));
+    open(name === 'stops' ? stopView({ name: props.name, stopId: props.stopId, lat: props.lat, lon: props.lon }) : name === 'roadworks' ? roadworkView(roadworks.items[props.index]) : rentalView(name, props));
   });
 }
 // Langes Drücken (oder Rechtsklick) wählt einen beliebigen Punkt.
@@ -872,14 +1052,15 @@ $('searchbtn').onclick = () => open(searchView(pickPlace));
 $('back').onclick = () => history.back();
 $('close').onclick = () => { marker.remove(); closeAll(); };
 $('grow').onclick = () => $('sheet').classList.toggle('full');
-const TABS = { nearby: nearbyView, route: routeView, favorites: favoritesView, more: moreView };
-document.querySelectorAll('#tabs button').forEach((b) => {
-  b.onclick = () => {
-    const show = () => open(Object.assign(TABS[b.dataset.tab](), { tab: b.dataset.tab }));
-    if (!stack.length) return show();
-    addEventListener('popstate', show, { once: true });
-    closeAll();
-  };
-});
+const TABS = { monitor: monitorView, nearby: nearbyView, route: routeView, favorites: favoritesView, more: moreView };
+function goTab(tab) {
+  const show = () => open(Object.assign(TABS[tab](), { tab }));
+  if (!stack.length) return show();
+  addEventListener('popstate', show, { once: true });
+  closeAll();
+}
+document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => goTab(b.dataset.tab); });
+// Wer einen Monitor hat, startet damit.
+if (monitors().some((m) => m.items.length)) goTab('monitor');
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

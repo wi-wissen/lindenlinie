@@ -4,7 +4,7 @@ import {
   groupStops, toDeparture, feedUrls, stationFeatures, vehicleFeatures,
   decodePolyline, distance, walkMinutes, rankPlaces, remember, applyTrip, brokenTransfer,
   slimRoadworks, activeRoadworks, nearestFirst, collectAlerts,
-  berlinParts, berlinToMs, stepFive, planAttempts, dueReminders, toIcs,
+  berlinParts, berlinToMs, stepFive, planAttempts, searchHits, lineDirections, monitorDepartures, dueReminders, toIcs,
 } from '../public/lib.js';
 
 test('Steige werden je Haltestelle zusammengefasst', () => {
@@ -127,4 +127,24 @@ test('Kalendereintrag mit Alarm und maskierten Zeichen', () => {
   assert.match(ics, /DTSTART:20260101T100000Z\r\n/);
   assert.match(ics, /SUMMARY:Los: A\\, B/);
   assert.match(ics, /TRIGGER:-PT5M/);
+});
+
+test('Suche bleibt in der Region, bis es dort nichts gibt', () => {
+  const c = { lat: 51.34, lon: 12.38 };
+  const hit = (name, type, city, lat) => ({ name, type, id: name + lat, lat, lon: 12.38, areas: [{ name: city, default: true }] });
+  const raw = [hit('Augustusplatz', 'PLACE', 'Leipzig', 51.34), hit('Leipzig, Augustusplatz', 'STOP', 'Leipzig', 51.341), hit('Augustusplatz', 'STOP', 'Mainz', 50), hit('Palais', 'PLACE', 'Leipzig', 51.34)];
+  const near = searchHits(raw, 'augus', c);
+  assert.deepEqual(near.hits.map((h) => h.name), ['Leipzig, Augustusplatz', 'Palais']);
+  assert.equal(near.wide, false);
+  assert.ok(searchHits(raw, 'augus', c, true).hits.some((h) => h.area === 'Mainz'));
+  assert.equal(searchHits([raw[2]], 'augus', c).wide, true);
+});
+
+test('Monitor zeigt nur gewählte Linien und Richtungen, nach Zeit sortiert', () => {
+  const d = (line, dir, actual, headsign, tripId) => ({ line, dir, actual, headsign, tripId });
+  const a = [d('10', '1', 5, 'Wahren', 't1'), d('10', '0', 1, 'Lößnig', 't2'), d('9', '0', 9, 'X', 't3'), d('10', '1', 7, 'Zoo', 't4')];
+  assert.deepEqual(lineDirections(a).map((l) => [l.line, l.dir, l.heads.length]), [['9', '0', 1], ['10', '0', 1], ['10', '1', 2]]);
+  const items = [{ stop: { stopId: 'a' }, line: '10', dir: '1' }, { stop: { stopId: 'b' }, line: '4', dir: '0' }];
+  const rows = monitorDepartures(items, new Map([['a', a], ['b', [d('4', '0', 6, 'Y', 't5')]]]));
+  assert.deepEqual(rows.map((x) => x.tripId), ['t1', 't5', 't4']);
 });

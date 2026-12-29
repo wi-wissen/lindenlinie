@@ -28,13 +28,15 @@ await step('Ebenen ausblenden', async () => {
 await step('In der Nähe', async () => { await page.click('[data-tab=nearby]'); await page.waitForSelector('#body .row'); await shot('naehe'); });
 await step('Abfahrten', async () => { await page.click('#body .row >> nth=0'); await page.waitForSelector('#body .badge'); await shot('tafel'); });
 await step('Linienverlauf', async () => { await page.click('#body .row >> nth=0'); await page.waitForSelector('.next'); await shot('linie'); });
-await step('Zurück-Taste', async () => { await page.goBack(); await page.waitForSelector('#body .chips'); });
+await step('Zurück-Taste', async () => { await page.goBack(); await page.waitForSelector('#body .lines .badge'); });
 await step('Favorit', async () => {
   await page.click('#fav'); await page.click('#close'); await page.click('[data-tab=favorites]'); await page.waitForSelector('#body .row');
 });
 await step('Suche, Leipzig zuerst', async () => {
   await page.click('#close'); await page.click('#searchbtn'); await page.fill('input[type=search]', 'Lindenauer');
   await page.waitForSelector('#body .row'); await shot('suche');
+  if ((await page.locator('#body .row').allInnerTexts()).some((t) => / · (Halle|Berlin|Dresden)/.test(t))) throw new Error('Treffer außerhalb');
+  await page.click('text=Deutschlandweit'); await page.waitForTimeout(1500); await page.click('text=Region Leipzig'); await page.waitForTimeout(1500);
   console.log('     erster Treffer:', (await page.locator('#body .row').first().innerText()).replace(/\s+/g, ' '));
 });
 await step('Route', async () => {
@@ -69,9 +71,9 @@ await step('Zeit schnell ändern', async () => {
   await page.waitForSelector('#body .busy', { state: 'detached' });
 });
 await step('Früher und Später', async () => {
-  const n = () => page.locator('#body .row', { hasText: 'Fußweg' }).count();
-  const before = await n(); await page.click('text=Später'); await page.waitForFunction((c) => [...document.querySelectorAll('#body .row')].filter((r) => r.textContent.includes('Fußweg')).length > c, before);
-  const mid = await n(); await page.click('text=Früher'); await page.waitForFunction((c) => [...document.querySelectorAll('#body .row')].filter((r) => r.textContent.includes('Fußweg')).length > c, mid);
+  const n = () => page.locator('#body .trip').count();
+  const before = await n(); await page.click('text=Später'); await page.waitForFunction((c) => document.querySelectorAll('#body .trip').length > c, before);
+  const mid = await n(); await page.click('text=Früher'); await page.waitForFunction((c) => document.querySelectorAll('#body .trip').length > c, mid);
   console.log('     Verbindungen:', before, '→', mid, '→', await n(), '| Rad:', await page.locator('text=Mit dem Rad').count());
 });
 await step('Vorgaben', async () => {
@@ -85,7 +87,7 @@ await step('Vorgaben', async () => {
   await page.waitForSelector('text=Fußweg');
 });
 await step('Verbindung mit Linie auf Karte', async () => {
-  await page.locator('#body .row', { hasText: 'Fußweg' }).first().click(); await page.waitForSelector('text=/Stand vor/'); await shot('verbindung');
+  await page.locator('#body .trip').first().click(); await page.waitForSelector('text=/Stand vor/'); await shot('verbindung');
 });
 await step('Zwischenhalte, Kalender, Erinnerung', async () => {
   await page.click('#body summary >> nth=0'); await page.waitForTimeout(6000);
@@ -105,6 +107,44 @@ await step('Punkt auf der Karte', async () => {
   await page.click('#close'); await page.waitForTimeout(500); await page.mouse.click(120, 420, { button: 'right' });
   await page.waitForSelector('#title:has-text("Nahe")'); await shot('punkt');
 });
+await step('Monitor anlegen', async () => {
+  await page.click('#close'); await page.click('[data-tab=monitor]'); await page.click('text=Haltestelle wählen');
+  await page.fill('input[type=search]', 'Augustus'); await page.locator('#body .row', { hasText: 'Augustusplatz' }).first().click();
+  await page.waitForSelector('text=Fertig'); await page.click('#body .row >> nth=0'); await page.click('#body .row >> nth=3'); await shot('linienwahl');
+  if (await page.locator('#body .row[aria-pressed=true]').count() !== 2) throw new Error('nicht gewählt');
+  await page.click('text=Fertig'); await page.waitForSelector('#body .row .big span'); await shot('monitor');
+  await page.reload({ waitUntil: 'networkidle' }); await page.waitForSelector('#title:has-text("Monitor")', { timeout: 5000 }); await page.waitForSelector('#body .row .big span');
+  await page.click('text=Bearbeiten'); await page.fill('[aria-label=Name]', 'Heimweg'); await page.keyboard.press('Tab');
+  await page.click('[aria-label$=entfernen] >> nth=0'); if (await page.locator('.pair').count() !== 1) throw new Error('nicht entfernt');
+  await page.goBack(); await page.waitForSelector('text=Neuer Monitor'); await page.click('text=Neuer Monitor'); await page.goBack();
+  await page.waitForSelector('.chips >> text=Heimweg'); await page.click('.chips >> text=Heimweg'); await page.waitForSelector('#body .row .big span');
+});
+await step('Karte bleibt bei kleinen Standortsprüngen ruhig', async () => {
+  await page.click('#close'); await page.waitForTimeout(600); await page.click('.maplibregl-ctrl-geolocate'); await page.waitForTimeout(2500);
+  const dot = () => page.locator('.maplibregl-user-location-dot').boundingBox();
+  const start = await dot();
+  await context.setGeolocation({ latitude: 51.3401, longitude: 12.381 }); await page.waitForTimeout(2000); // 45 m
+  const small = await dot();
+  await context.setGeolocation({ latitude: 51.3430, longitude: 12.381 }); await page.waitForTimeout(2500); // 370 m
+  const far = await dot();
+  console.log('     Punkt y:', Math.round(start.y), '→', Math.round(small.y), '→', Math.round(far.y));
+  if (Math.abs(small.y - start.y) < 5) throw new Error('Karte ist mitgewandert');
+  if (Math.abs(far.y - start.y) > 5) throw new Error('Karte folgt nicht');
+  await context.setGeolocation({ latitude: 51.3397, longitude: 12.381 });
+});
+await step('Dunkle Oberfläche mit heller Karte', async () => {
+  if (await page.locator('#close').isVisible()) await page.click('#close');
+  await page.click('[data-tab=more]'); await page.click('#body .grid >> nth=0 >> text=Dunkel');
+  const [r] = await Promise.all([page.waitForResponse((x) => /styles\/(liberty|dark)/.test(x.url())).catch(() => null), page.click(scheme === 'dark' ? 'text=Immer hell' : 'text=Immer dunkel')]);
+  await page.click('text=Immer hell'); await shot('mehr'); await page.click('#close'); await page.waitForTimeout(1500); await shot('gemischt');
+  await page.click('[data-tab=more]'); await page.click('text=Wie das Gerät'); await page.click('text=Wie Oberfläche');
+});
+await step('Nichts ragt seitlich heraus', async () => {
+  await page.setViewportSize({ width: 340, height: 700 }); await page.click('#close'); await page.click('[data-tab=route]'); await page.waitForTimeout(500);
+  const bad = await page.evaluate(() => [...document.querySelectorAll('#sheet *')].filter((n) => n.scrollWidth > n.clientWidth + 2 && n.clientWidth && !['INPUT', 'SELECT', 'OPTION'].includes(n.tagName) && getComputedStyle(n).display !== 'inline').map((n) => n.className || n.tagName));
+  await shot('schmal'); await page.setViewportSize({ width: 390, height: 844 });
+  if (bad.length) throw new Error(bad.join(','));
+});
 await step('Verlauf', async () => {
   await page.click('#close'); await page.click('#searchbtn'); await page.waitForSelector('text=Zuletzt gesucht');
 });
@@ -116,7 +156,7 @@ await step('Baustellen', async () => {
 });
 await step('Hell/Dunkel umschalten behält Ebenen', async () => {
   await page.click('#close'); await page.click('[data-tab=more]');
-  await page.click(scheme === 'dark' ? 'text=Hell' : 'text=Dunkel'); await page.click('#close'); await shot('umgeschaltet');
+  await page.click(`#body .grid >> nth=0 >> text=${scheme === 'dark' ? 'Hell' : 'Dunkel'}`); await page.click('#close'); await shot('umgeschaltet');
 });
 console.log('Hinweis:', await page.locator('#notice').textContent() || '-');
 console.log('Fehler:', errors.length ? [...new Set(errors)].slice(0, 8) : 'keine');
