@@ -35,6 +35,13 @@ await step('Favorit', async () => {
 await step('Suche, Leipzig zuerst', async () => {
   await page.click('#close'); await page.click('#searchbtn'); await page.fill('input[type=search]', 'Lindenauer');
   await page.waitForSelector('#body .row'); await shot('suche');
+  for (const [text, want] of [['Körner', 'Körnerstr.'], ['Karl', 'Karl-'], ['Schön', 'Schön'], ['Linden', 'Linden'], ['Waldp', 'Waldplatz']]) {
+    await page.fill('input[type=search]', text); await page.waitForTimeout(1500);
+    const first = (await page.locator('#body .row').first().innerText()).replace(/\s+/g, ' ');
+    console.log('    ', text, '→', first);
+    if (!first.includes(want) || !first.includes('Haltestelle · Leipzig')) throw new Error(`${text} findet ${first}`);
+  }
+  await page.fill('input[type=search]', 'Lindenauer'); await page.waitForTimeout(1500);
   if ((await page.locator('#body .row').allInnerTexts()).some((t) => / · (Halle|Berlin|Dresden)/.test(t))) throw new Error('Treffer außerhalb');
   await page.click('text=Deutschlandweit'); await page.waitForTimeout(1500); await page.click('text=Region Leipzig'); await page.waitForTimeout(1500);
   console.log('     erster Treffer:', (await page.locator('#body .row').first().innerText()).replace(/\s+/g, ' '));

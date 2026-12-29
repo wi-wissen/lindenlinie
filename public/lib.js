@@ -103,20 +103,22 @@ export function rankPlaces(results, leipzigFirst = true) {
     }));
 }
 
-const plain = (s) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss');
+const plain = (s) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss').replace(/stra(ss?e?)?(?![a-z])/g, 'str');
 const REGION_METERS = 30000;
 
 /**
  * Suchtreffer ohne Doppelte. Standard ist die Region um `center`;
- * deutschlandweit wird es auf Wunsch oder wenn es in der Region nichts gibt.
+ * deutschlandweit wird es auf Wunsch oder wenn nur dort etwas zum Text passt.
+ * `local` sind Treffer einer Suche mit vorangestelltem "Leipzig". Davon zählt nur, was wirklich passt.
  */
-export function searchHits(results, text, center, wide = false) {
+export function searchHits(results, text, center, wide = false, local = []) {
   const words = plain(text).split(/[\s,]+/).filter(Boolean);
   const fits = (p) => words.every((w) => plain(`${p.name} ${p.area}`).includes(w));
   const base = (p) => plain(p.name).replace(/^leipzig,? /, '');
-  const near = rankPlaces(results).filter((p) => distance(center, p) < REGION_METERS);
-  const everywhere = wide || !near.length;
-  const pool = everywhere ? rankPlaces(results, false) : near;
+  const all = rankPlaces(results, false);
+  const near = rankPlaces([...local.filter((r) => fits({ name: r.name, area: '' })), ...results]).filter((p) => distance(center, p) < REGION_METERS);
+  const everywhere = wide || !near.length || (!near.some(fits) && all.some(fits));
+  const pool = everywhere ? all : near;
   const kept = [];
   for (const p of [...pool.filter(fits), ...pool.filter((q) => !fits(q))]) {
     const twin = kept.some((k) => base(k) === base(p) && (k.kind === p.kind || k.kind === 'STOP') && distance(k, p) < 400);

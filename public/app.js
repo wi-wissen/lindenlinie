@@ -427,11 +427,14 @@ function searchView(onPick, title = 'Suche') {
       // Wer gerade nicht in der Region ist, sucht trotzdem in Leipzig.
       const near = position && (this.wide || distance(position, CENTER) < 30000) ? position : CENTER;
       try {
-        const q = new URLSearchParams({ text, language: 'de', place: `${near.lat},${near.lon}`, placeBias: this.wide ? '1' : '5', numResults: '20' });
+        const q = new URLSearchParams({ text, language: 'de', place: `${near.lat},${near.lon}`, placeBias: this.wide ? '1' : '20', numResults: '20' });
         // Haltestellen extra abfragen: Sonst verdrängen gleichnamige Orte sie ganz.
         const { signal } = this.abort;
-        const lists = await Promise.all([getJson(`${API}v1/geocode?${q}&type=STOP`, signal), stopsOnly ? [] : getJson(`${API}v1/geocode?${q}`, signal)]);
-        const found = searchHits(lists.flat(), text, CENTER, this.wide);
+        const ask = (extra) => getJson(`${API}v1/geocode?${new URLSearchParams({ ...Object.fromEntries(q), ...extra })}`, signal);
+        // "Körner" findet sonst nur den Ort in Thüringen, nicht die Leipziger Körnerstr.
+        const [local, ...lists] = await Promise.all([
+          this.wide ? [] : ask({ text: `Leipzig ${text}`, type: 'STOP', placeBias: '1' }), ask({ type: 'STOP' }), stopsOnly ? [] : ask({})]);
+        const found = searchHits(lists.flat(), text, CENTER, this.wide, local);
         this.results = found.hits; this.widened = found.wide && !this.wide;
         this.fill();
       } catch (e) {

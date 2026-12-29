@@ -138,6 +138,13 @@ test('Suche bleibt in der Region, bis es dort nichts gibt', () => {
   assert.equal(near.wide, false);
   assert.ok(searchHits(raw, 'augus', c, true).hits.some((h) => h.area === 'Mainz'));
   assert.equal(searchHits([raw[2]], 'augus', c).wide, true);
+  // Zusatzsuche mit "Leipzig": Passendes zählt, Füllmaterial nicht.
+  const local = [hit('Leipzig, Körnerstr.', 'STOP', 'Leipzig', 51.32), hit('Leipzig Hbf', 'STOP', 'Leipzig', 51.345)];
+  const far = hit('Körner, Schule', 'STOP', 'Körner', 51.2); far.lon = 10.6;
+  for (const text of ['Körner', 'Körnerstraße']) assert.deepEqual(searchHits([far], text, c, false, local).hits.map((h) => h.name), ['Leipzig, Körnerstr.']);
+  // Unpassendes aus der Nähe verdeckt keinen echten Treffer woanders, Tippfehler bleiben in der Nähe.
+  assert.equal(searchHits([raw[3], raw[2]], 'augustusplatz', c).wide, true);
+  assert.equal(searchHits([raw[3], raw[2]], 'pallais', c).wide, false);
 });
 
 test('Monitor zeigt nur gewählte Linien und Richtungen, nach Zeit sortiert', () => {
