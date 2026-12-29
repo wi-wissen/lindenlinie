@@ -155,6 +155,19 @@ await step('Nichts ragt seitlich heraus', async () => {
   await shot('schmal'); await page.setViewportSize({ width: 390, height: 844 });
   if (bad.length) throw new Error(bad.join(','));
 });
+await step('Letzter Tab bleibt gemerkt', async () => {
+  const title = async () => { await page.reload({ waitUntil: 'networkidle' }); return await page.locator('#sheet').isVisible() ? page.locator('#title').innerText() : 'Karte'; };
+  for (const [tab, want] of [['favorites', 'Favoriten'], ['route', 'Route'], ['monitor', 'Monitor']]) {
+    if (await page.locator('#close').isVisible()) await page.click('#close');
+    await page.click(`[data-tab=${tab}]`); await page.waitForSelector(`#title:text-is("${want}")`);
+    const got = await title(); if (got !== want) throw new Error(`${want} erwartet, ${got} offen`);
+  }
+  await page.click('#close'); await page.waitForTimeout(400); const got = await title(); if (got !== 'Karte') throw new Error(`Karte erwartet, ${got} offen`);
+  await page.waitForTimeout(5500);
+  const i = await page.locator('.maplibregl-ctrl-attrib').boundingBox(); const l = await page.locator('.maplibregl-ctrl-geolocate').boundingBox();
+  if (i.x > 60 || l.x < 300 || l.y + l.height < 844 - 58 - 20) throw new Error(`Lage: i ${i.x}, Ortung ${l.x}/${l.y}`);
+  await shot('ecken'); await page.click('[data-tab=more]');
+});
 await step('Verlauf', async () => {
   await page.click('#close'); await page.click('#searchbtn'); await page.waitForSelector('text=Zuletzt gesucht');
 });

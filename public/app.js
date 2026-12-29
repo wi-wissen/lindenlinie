@@ -96,6 +96,7 @@ function draw() {
   clearInterval(timer);
   $('sheet').hidden = !view;
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === (stack[0]?.tab ?? 'nearby'))); // ohne Blatt sieht man die Karte
+  save('lastTab', { tab: stack[0]?.tab ?? 'map' });
   if (!view) return showRoute();
   $('title').textContent = view.title;
   $('sheet').classList.toggle('full', !!view.full);
@@ -927,8 +928,9 @@ let stopFeatures = [];
 let routeFeatures = [];
 const map = new maplibregl.Map({
   container: 'map', style: styleUrl(), center: [CENTER.lon, CENTER.lat], zoom: 15,
-  attributionControl: { compact: true, customAttribution: '<a href="https://transitous.org/sources/">Transitous &amp; Quellen</a> · nextbike · Dott · Stadt Leipzig' },
+  attributionControl: false,
 });
+map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: '<a href="https://transitous.org/sources/">Transitous &amp; Quellen</a> · nextbike · Dott · Stadt Leipzig' }), 'bottom-left'); // rechts unten gehört dem Ortungsknopf
 const marker = new maplibregl.Marker({ color: '#dc2626' });
 geolocate = new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true, maximumAge: 30000, timeout: 12000 }, trackUserLocation: true });
 geolocate.on('geolocate', (p) => { position = { lat: p.coords.latitude, lon: p.coords.longitude }; report('geo'); });
@@ -1117,7 +1119,8 @@ function goTab(tab) {
   closeAll();
 }
 document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => goTab(b.dataset.tab); });
-// Wer einen Monitor hat, startet damit.
-if (monitors().some((m) => m.items.length)) goTab('monitor');
+// Weiter, wo man aufgehört hat ("map" ist die Karte ohne Blatt). Beim ersten Mal mit dem Monitor, falls es einen gibt.
+const lastTab = loadOne('lastTab')?.tab ?? (monitors().some((m) => m.items.length) ? 'monitor' : 'map');
+if (Object.hasOwn(TABS, lastTab)) goTab(lastTab);
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
