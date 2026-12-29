@@ -1,5 +1,5 @@
-// Manueller Live-Test: Server auf :8080 starten, dann `node test/browser.mjs [Ausgabeordner] [light|dark] [1|2]`.
-// Teil 1 und 2 sind unabhängig und können gleichzeitig laufen. Ohne Angabe laufen beide.
+// Manueller Live-Test: Server auf :8080 starten, dann `node test/browser.mjs [Ausgabeordner] [light|dark] [1|2|3]`.
+// Die drei Teile sind unabhängig und können gleichzeitig laufen. Ohne Angabe laufen alle.
 import { createRequire } from 'node:module';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const [out = '.', scheme = 'light', only] = process.argv.slice(2);
@@ -113,6 +113,9 @@ await step('Zuhause festlegen', async () => {
   await page.waitForSelector('text=Route nach Connewitzer Kreuz'); await shot('favoriten');
   await page.click('text=Route nach Connewitzer Kreuz'); await page.waitForSelector('text=Fußweg');
 });
+
+part = '3';
+if (only === part) await page.click('[data-tab=more]'); // die Schritte beginnen mit offenem Blatt
 await step('Punkt auf der Karte', async () => {
   await page.click('#close'); await page.waitForTimeout(500); await page.mouse.click(120, 420, { button: 'right' });
   await page.waitForSelector('#title:has-text("Nahe")'); await shot('punkt');
@@ -144,6 +147,16 @@ await step('Karte bleibt bei kleinen Standortsprüngen ruhig', async () => {
   if (Math.abs(small.y - start.y) < 5) throw new Error('Karte ist mitgewandert');
   if (Math.abs(far.y - start.y) > 5) throw new Error('Karte folgt nicht');
   await context.setGeolocation({ latitude: 51.3397, longitude: 12.381 });
+});
+await step('Android-Leisten passen zur Oberfläche', async () => {
+  const same = () => page.evaluate(() => {
+    const probe = document.createElement('i'); probe.style.color = document.querySelector('meta[name=theme-color]').content; document.body.append(probe);
+    const bar = getComputedStyle(probe).color; probe.remove(); return bar === getComputedStyle(document.getElementById('tabs')).backgroundColor;
+  });
+  if (!await same()) throw new Error('Farbe weicht ab');
+  if (await page.locator('#close').isVisible()) await page.click('#close');
+  await page.click('[data-tab=more]'); await page.click(`#body .grid >> nth=0 >> text=${scheme === 'dark' ? 'Hell' : 'Dunkel'}`);
+  if (!await same()) throw new Error('nach dem Umschalten falsch'); await page.click('text=Wie das Gerät');
 });
 await step('Dunkle Oberfläche mit heller Karte', async () => {
   if (await page.locator('#close').isVisible()) await page.click('#close');
