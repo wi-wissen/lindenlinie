@@ -121,13 +121,16 @@ await step('Monitor anlegen', async () => {
   if (await page.locator('#body .row[aria-pressed=true]').count() !== 2) throw new Error('nicht gewählt');
   await page.click('text=Fertig'); await page.waitForSelector('#body .row .big span'); await shot('monitor');
   await page.reload({ waitUntil: 'networkidle' }); await page.waitForSelector('#title:has-text("Monitor")', { timeout: 5000 }); await page.waitForSelector('#body .row .big span');
-  await page.click('text=Bearbeiten'); await page.fill('[aria-label=Name]', 'Heimweg'); await page.keyboard.press('Tab');
+  await page.click('#action'); await page.fill('[aria-label=Name]', 'Heimweg'); await page.keyboard.press('Tab');
   await page.click('[aria-label$=entfernen] >> nth=0'); if (await page.locator('.pair').count() !== 1) throw new Error('nicht entfernt');
-  await page.goBack(); await page.waitForSelector('text=Neuer Monitor'); await page.click('text=Neuer Monitor'); await page.goBack();
-  await page.waitForSelector('.chips >> text=Heimweg'); await page.click('.chips >> text=Heimweg'); await page.waitForSelector('#body .row .big span');
+  await page.click('text=+ Neu'); await page.waitForSelector('text=„Monitor 1“ löschen'); await shot('verwalten');
+  page.once('dialog', (d) => d.accept()); await page.click('text=„Monitor 1“ löschen'); await page.waitForSelector('text=„Heimweg“ löschen');
+  await page.goBack(); await page.waitForSelector('#body .row .big span');
 });
 await step('Karte bleibt bei kleinen Standortsprüngen ruhig', async () => {
-  await page.click('#close'); await page.waitForTimeout(600); await page.click('.maplibregl-ctrl-geolocate'); await page.waitForTimeout(2500);
+  await page.click('#close'); await page.waitForTimeout(600); 
+  if (await page.locator('.maplibregl-ctrl-geolocate-active').count()) await page.click('.maplibregl-ctrl-geolocate'); // erst aus, dann frisch an
+  await page.click('.maplibregl-ctrl-geolocate'); await page.waitForTimeout(2500); await shot('ortung');
   const dot = () => page.locator('.maplibregl-user-location-dot').boundingBox();
   const start = await dot();
   await context.setGeolocation({ latitude: 51.3401, longitude: 12.381 }); await page.waitForTimeout(2000); // 45 m
@@ -179,6 +182,28 @@ await step('Langes Drücken auf dem Touchscreen', async () => {
   await p.waitForSelector('#title:has-text("Nahe")', { timeout: 10000 });
   await p.waitForTimeout(1500); await p.screenshot({ path: `${out}/${scheme}-touch.png` });
   if (!await p.locator('text=Route hierhin').isVisible()) throw new Error('Blatt schließt beim Loslassen');
+});
+await step('Herunterziehen aktualisiert, Karte bleibt als Tab aktiv', async () => {
+  const c = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, colorScheme: scheme, serviceWorkers: 'block', geolocation: { latitude: 51.3397, longitude: 12.381 }, permissions: ['geolocation'] });
+  const p = await c.newPage(); p.setDefaultTimeout(15000); await p.goto('http://localhost:8080', { waitUntil: 'networkidle' });
+  const active = () => p.locator('#tabs .on').innerText();
+  if (await active() !== 'Karte') throw new Error('Karte nicht aktiv');
+  await p.click('[data-tab=nearby]'); await p.click('#body .row >> nth=0'); await p.waitForSelector('#body .lines .badge'); await p.waitForTimeout(1500);
+  const cdp = await c.newCDPSession(p);
+  const drag = async (to) => {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 200, y: 600 }] });
+    for (let y = 610; y <= to; y += 10) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 200, y }] });
+  };
+  const end = () => cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  let calls = 0; p.on('request', (r) => { if (r.url().includes('stoptimes')) calls += 1; });
+  await drag(640); await end(); await p.waitForTimeout(400); if (calls) throw new Error('kurzer Zug löst aus');
+  await drag(760); await p.screenshot({ path: `${out}/${scheme}-ziehen.png` }); await end(); await p.waitForTimeout(1500);
+  if (calls !== 1) throw new Error(`${calls} Abrufe`);
+  if (await p.locator('#pull').evaluate((n) => n.offsetHeight)) throw new Error('Anzeige bleibt stehen');
+  await p.click('#close'); await p.waitForTimeout(500); if (await active() !== 'Karte') throw new Error('nach Schließen kein Tab');
+  await p.waitForTimeout(3000); await p.screenshot({ path: `${out}/${scheme}-kartentab.png` });
+  if (!await p.locator('.maplibregl-user-location-dot').count()) throw new Error('eigener Standort fehlt');
+  if (await p.locator('.maplibregl-compact-show').count()) throw new Error('Quellen noch offen');
 });
 await step('Start ohne Netz', async () => {
   const c = await browser.newContext(); const p = await c.newPage();

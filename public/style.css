@@ -22,9 +22,18 @@ button{cursor:pointer}
 #notice{margin:8px 0 0;background:#fef3c7;color:#111;border-radius:8px;padding:8px 12px;font-size:14px}
 .maplibregl-ctrl-bottom-right,.maplibregl-ctrl-bottom-left{bottom:calc(58px + env(safe-area-inset-bottom,0px))}
 .maplibregl-ctrl-group button{width:44px!important;height:44px!important}
-:root[data-theme=dark] .maplibregl-ctrl-group,:root[data-theme=dark] .maplibregl-ctrl-attrib{filter:invert(.88) hue-rotate(180deg)}
+.maplibregl-ctrl-group:not(:empty){background:var(--bg);border-radius:12px;box-shadow:0 1px 5px #0004}
+.maplibregl-ctrl button.maplibregl-ctrl-geolocate .maplibregl-ctrl-icon{background:var(--fg)!important;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22 class=%22icon icon-tabler icons-tabler-outline icon-tabler-current-location%22 %3E %3Cpath stroke=%22none%22 d=%22M0 0h24v24H0z%22 fill=%22none%22 /%3E %3Cpath d=%22M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0%22 /%3E %3Cpath d=%22M4 12a8 8 0 1 0 16 0a8 8 0 1 0 -16 0%22 /%3E %3Cpath d=%22M12 2l0 2%22 /%3E %3Cpath d=%22M12 20l0 2%22 /%3E %3Cpath d=%22M20 12l2 0%22 /%3E %3Cpath d=%22M2 12l2 0%22 /%3E %3C/svg%3E") center/24px no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22 class=%22icon icon-tabler icons-tabler-outline icon-tabler-current-location%22 %3E %3Cpath stroke=%22none%22 d=%22M0 0h24v24H0z%22 fill=%22none%22 /%3E %3Cpath d=%22M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0%22 /%3E %3Cpath d=%22M4 12a8 8 0 1 0 16 0a8 8 0 1 0 -16 0%22 /%3E %3Cpath d=%22M12 2l0 2%22 /%3E %3Cpath d=%22M12 20l0 2%22 /%3E %3Cpath d=%22M20 12l2 0%22 /%3E %3Cpath d=%22M2 12l2 0%22 /%3E %3C/svg%3E") center/24px no-repeat}
+.maplibregl-ctrl button.maplibregl-ctrl-geolocate-active .maplibregl-ctrl-icon,.maplibregl-ctrl button.maplibregl-ctrl-geolocate-background .maplibregl-ctrl-icon{background:var(--accent)!important}
+.maplibregl-ctrl button.maplibregl-ctrl-geolocate-active{background:var(--card);border-radius:12px}
+:root[data-theme=dark] .maplibregl-ctrl-attrib{filter:invert(.88) hue-rotate(180deg)}
 #sheet{position:fixed;z-index:3;left:0;right:0;bottom:calc(58px + env(safe-area-inset-bottom,0px));height:52%;overflow:auto;background:var(--bg);border-radius:16px 16px 0 0;box-shadow:0 -2px 14px #0005;padding:0 14px 16px}
 #sheet.full{height:calc(100% - 58px - env(safe-area-inset-bottom,0px));border-radius:0;z-index:5}
+#sheet{overscroll-behavior:contain}
+#pull{height:0;overflow:hidden;display:flex;align-items:center;justify-content:center;color:var(--mute)}
+#pull.ready{color:var(--accent)}
+#pull.busy{height:44px;opacity:1}#pull.busy .i{animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
 #sheet header{position:sticky;top:0;background:var(--bg);display:flex;align-items:center;gap:2px;z-index:1}
 #sheet h1{font-size:18px;flex:1;margin:10px 4px}
 #sheet header button{font-size:22px;background:none;border:0;min-width:40px;min-height:44px}
@@ -45,6 +54,7 @@ s{color:var(--mute)}
 .lines .badge{font-size:16px;min-width:2.8em;padding:8px 6px;border-radius:8px}
 .lines .off{opacity:.35}.lines .on{outline:3px solid var(--accent);outline-offset:1px}
 .wide{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;min-height:44px;margin:8px 0;background:none;border:1px solid var(--line);border-radius:10px;color:var(--accent);font-weight:600}
+.wide.late{color:var(--late)}
 .wide.primary{background:var(--accent);color:var(--on);border:0}
 .alone{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:8px}
 .alone button{display:flex;align-items:center;gap:10px;text-align:left;background:var(--card);border:0;border-radius:12px;padding:10px 12px}

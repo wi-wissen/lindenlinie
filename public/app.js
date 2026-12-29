@@ -95,10 +95,15 @@ function draw() {
   const view = current();
   clearInterval(timer);
   $('sheet').hidden = !view;
-  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === stack[0]?.tab));
+  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === (stack[0]?.tab ?? 'nearby'))); // ohne Blatt sieht man die Karte
   if (!view) return showRoute();
   $('title').textContent = view.title;
   $('sheet').classList.toggle('full', !!view.full);
+  $('action').hidden = !view.action;
+  if (view.action) {
+    const [symbol, label, run] = view.action;
+    $('action').replaceChildren(icon(symbol)); $('action').ariaLabel = label; $('action').title = label; $('action').onclick = run;
+  }
   $('grow').hidden = !!view.full; // hier gibt es auf der Karte nichts zu sehen
   $('back').hidden = stack.length < 2;
   paintStar();
@@ -137,6 +142,45 @@ async function refresh() {
   view.fetched = Date.now();
   redraw(view);
 }
+// Herunterziehen aktualisiert. Als installierte App gibt es dafür nichts vom Browser.
+{
+  const sheet = $('sheet');
+  const pull = $('pull');
+  const READY = 64;
+  let start = null;
+  let way = 0;
+  const reset = () => { start = null; way = 0; pull.style.height = ''; pull.classList.remove('ready'); };
+  sheet.addEventListener('touchstart', (e) => {
+    const view = current();
+    const can = (view?.fetch || (view?.plan && view.to)) && sheet.scrollTop <= 0 && e.touches.length === 1 && !e.target.closest('input, select');
+    start = can ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+    way = 0;
+  }, { passive: true });
+  sheet.addEventListener('touchmove', (e) => {
+    if (!start) return;
+    const y = e.touches[0].clientY - start.y;
+    if (e.touches.length > 1 || (way === 0 && (y < 0 || Math.abs(e.touches[0].clientX - start.x) > Math.abs(y)))) return reset();
+    if (e.cancelable) e.preventDefault();
+    way = Math.max(1, y / 2);
+    pull.style.height = `${Math.min(way, READY + 12)}px`;
+    pull.style.opacity = Math.min(1, way / READY);
+    pull.firstElementChild.style.transform = `rotate(${way * 4}deg)`;
+    pull.classList.toggle('ready', way >= READY);
+  }, { passive: false });
+  sheet.addEventListener('touchcancel', reset);
+  sheet.addEventListener('touchend', async () => {
+    const go = way >= READY;
+    reset();
+    if (!go) return;
+    const view = current();
+    pull.classList.add('busy');
+    navigator.vibrate?.(15);
+    // Kurz sichtbar lassen, auch wenn die Antwort sofort da ist.
+    await Promise.all([view.fetch ? refresh() : view.plan(), new Promise((done) => { setTimeout(done, 500); })]);
+    pull.classList.remove('busy');
+  });
+}
+
 function open(view) {
   stack.push(view);
   history.pushState({ depth: stack.length }, '');
@@ -274,10 +318,12 @@ function newMonitor() {
 }
 const chosenMonitor = () => monitors().find((m) => m.id === loadOne('monitor')?.id) ?? monitors()[0];
 
+const addStop = () => open(searchView((p) => open(linesView(p)), 'Haltestelle'));
+
 function monitorView() {
-  const addStop = () => open(searchView((p) => open(linesView(p)), 'Haltestelle'));
   return {
     title: 'Monitor', full: true, every: 30000,
+    get action() { return chosenMonitor() && ['adjustments-horizontal', 'Monitore verwalten', () => open(monitorEditView())]; },
     async fetch() {
       const m = chosenMonitor();
       const ids = [...new Set((m?.items ?? []).map((i) => i.stop.stopId))];
@@ -305,33 +351,36 @@ function monitorView() {
         !m.items.length && el('p', {}, 'Dieser Monitor ist noch leer.'),
         ...rows.slice(0, 30).map((d) => departureRow(d, short(d.stop.name))),
         ...quiet.map((i) => row(badge(i.line, i.color), i.heads.join(' / '), `${short(i.stop.name)} · keine Abfahrt in nächster Zeit`, '', () => open(stopView(i.stop)))),
-        button([icon('plus'), 'Haltestelle oder Linie hinzufügen'], addStop, 'wide'),
-        el('div', { className: 'grid' },
-          button([icon('pencil'), ' Bearbeiten'], () => open(monitorEditView(m.id))),
-          button([icon('plus'), ' Neuer Monitor'], () => { newMonitor(); this.fetched = 0; redraw(this); addStop(); }))];
+        button([icon('plus'), 'Haltestelle oder Linie hinzufügen'], addStop, 'wide')];
     },
   };
 }
 
-function monitorEditView(id) {
+function monitorEditView() {
   return {
-    title: 'Monitor bearbeiten', full: true,
+    title: 'Monitore verwalten', full: true,
     render() {
-      const m = monitors().find((x) => x.id === id);
+      const m = chosenMonitor();
       if (!m) return [];
+      const { id } = m;
       const name = el('input', { className: 'field', value: m.name, ariaLabel: 'Name', maxLength: 30, enterKeyHint: 'done' });
       name.onchange = () => changeMonitor(id, (x) => ({ ...x, name: name.value.trim() || x.name }));
-      return [el('h2', {}, 'Name'), name, el('h2', {}, 'Linien'),
+      return [el('div', { className: 'chips' },
+        ...monitors().map((x) => button(x.name, () => { save('monitor', { id: x.id }); redraw(this); }, x.id === id ? 'on' : '')),
+        button('+ Neu', () => { newMonitor(); redraw(this); })),
+      el('h2', {}, 'Name'), name, el('h2', {}, 'Linien'),
         !m.items.length && el('p', {}, 'Noch keine.'),
         ...m.items.map((i) => {
           const remove = button(icon('x'), () => { changeMonitor(id, (x) => ({ ...x, items: x.items.filter((o) => itemKey(o) !== itemKey(i)) })); redraw(this); }, '');
           remove.ariaLabel = `Linie ${i.line} entfernen`;
           return el('div', { className: 'pair' }, row(badge(i.line, i.color), i.heads.join(' / '), short(i.stop.name), '', () => open(linesView(i.stop))), remove);
         }),
-        button('Monitor löschen', () => {
+        button([icon('plus'), 'Haltestelle oder Linie hinzufügen'], addStop, 'wide'),
+        button(`„${m.name}“ löschen`, () => {
           if (!confirm(`"${m.name}" löschen?`)) return;
-          save('monitors', monitors().filter((x) => x.id !== id)); history.back();
-        }, 'wide')];
+          save('monitors', monitors().filter((x) => x.id !== id));
+          if (monitors().length) redraw(this); else history.back();
+        }, 'wide late')];
     },
   };
 }
@@ -881,7 +930,7 @@ const map = new maplibregl.Map({
   attributionControl: { compact: true, customAttribution: '<a href="https://transitous.org/sources/">Transitous &amp; Quellen</a> · nextbike · Dott · Stadt Leipzig' },
 });
 const marker = new maplibregl.Marker({ color: '#dc2626' });
-geolocate = new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true });
+geolocate = new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true, maximumAge: 30000, timeout: 12000 }, trackUserLocation: true });
 geolocate.on('geolocate', (p) => { position = { lat: p.coords.latitude, lon: p.coords.longitude }; report('geo'); });
 geolocate.on('error', () => report('geo', 'Standort nicht verfügbar'));
 // Der Punkt folgt jeder Messung, der Kartenausschnitt erst ab 100 m. Sonst wackelt die Karte beim Orten.
@@ -1032,6 +1081,11 @@ for (const type of ['touchend', 'touchcancel', 'touchmove', 'movestart']) map.on
 map.on('contextmenu', (e) => { if (!('ontouchstart' in window)) pickPoint(e.lngLat); });
 
 map.once('load', () => {
+  // Quellen anfangs lesbar, dann auf dem Handy eingeklappt hinter dem "i".
+  if (innerWidth < 640) setTimeout(() => {
+    const box = document.querySelector('.maplibregl-ctrl-attrib');
+    box?.classList.remove('maplibregl-compact-show'); box?.removeAttribute('open');
+  }, 5000);
   loadStops();
   loadRoadworks();
   Object.keys(PROVIDERS).forEach(loadProvider);

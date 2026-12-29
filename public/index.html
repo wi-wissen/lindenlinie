@@ -34,15 +34,17 @@
   <header>
     <button id="back" type="button" aria-label="Zurück"><svg class="i"><use href="icons.svg#chevron-left"/></svg></button>
     <h1 id="title"></h1>
+    <button id="action" type="button" hidden></button>
     <button id="fav" type="button" hidden></button>
     <button id="grow" type="button" aria-label="Größer oder kleiner"><svg class="i"><use href="icons.svg#arrows-maximize"/></svg></button>
     <button id="close" type="button" aria-label="Schließen"><svg class="i"><use href="icons.svg#x"/></svg></button>
   </header>
+  <div id="pull" aria-hidden="true"><svg class="i"><use href="icons.svg#refresh"/></svg></div>
   <div id="body" aria-live="polite"></div>
 </section>
 <nav id="tabs">
   <button type="button" data-tab="monitor"><svg class="i"><use href="icons.svg#clock"/></svg>Monitor</button>
-  <button type="button" data-tab="nearby"><svg class="i"><use href="icons.svg#current-location"/></svg>In der Nähe</button>
+  <button type="button" data-tab="nearby" class="on"><svg class="i"><use href="icons.svg#map"/></svg>Karte</button>
   <button type="button" data-tab="route"><svg class="i"><use href="icons.svg#route"/></svg>Route</button>
   <button type="button" data-tab="favorites"><svg class="i"><use href="icons.svg#star"/></svg>Favoriten</button>
   <button type="button" data-tab="more"><svg class="i"><use href="icons.svg#dots"/></svg>Mehr</button>
